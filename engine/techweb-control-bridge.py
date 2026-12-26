@@ -26,7 +26,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-OTP_HANDOFF_PATH = os.path.expanduser("~/.local/share/harbour-fishmessage/otp_handoff.json")
+# Immutable Tech Suite package identifier — DO NOT CHANGE across releases
+TECH_APP_ID = "tech.web.com.pl"
+
+OTP_HANDOFF_PATH = os.path.expanduser("~/.local/share/harbour-tech-message/otp_handoff.json")
+OTP_HANDOFF_LEGACY_PATH = os.path.expanduser("~/.local/share/harbour-fishmessage/otp_handoff.json")
+OTP_HANDOFF_PATHS = (OTP_HANDOFF_PATH, OTP_HANDOFF_LEGACY_PATH)
 OTP_MAX_BYTES = 512
 OTP_MAX_TTL_SECONDS = 120
 _OTP_STRICT_RE = re.compile(r"^[0-9]{4,8}$")
@@ -251,74 +256,78 @@ def dispatch_to_tech_calendar(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "transport": "inbox", "title": payload.get("title", "")}
 
 
-def _unlink_otp_safely() -> None:
-    try:
-        if os.path.lexists(OTP_HANDOFF_PATH):
-            os.unlink(OTP_HANDOFF_PATH)
-    except OSError:
-        pass
+def _unlink_otp_safely(path: Optional[str] = None) -> None:
+    targets = (path,) if path else OTP_HANDOFF_PATHS
+    for p in targets:
+        try:
+            if os.path.lexists(p):
+                os.unlink(p)
+        except OSError:
+            pass
 
 
 def read_validated_otp() -> Optional[Dict[str, Any]]:
-    """Read and strictly validate FishMessage OTP handoff (defense-in-depth).
+    """Read and strictly validate Tech-Message OTP handoff (defense-in-depth).
 
     Rejects symlinks, foreign UIDs, oversized files, expired TTLs, and ANY
     character outside ^[0-9]{4,8}$.
     """
-    try:
-        st = os.lstat(OTP_HANDOFF_PATH)
-    except OSError:
-        return None
+    for otp_path in OTP_HANDOFF_PATHS:
+        try:
+            st = os.lstat(otp_path)
+        except OSError:
+            continue
 
-    # Reject symlinks, special files, foreign owners, or oversized payloads
-    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
-        return None
-    if st.st_uid != os.getuid():
-        return None
-    if st.st_size <= 0 or st.st_size > OTP_MAX_BYTES:
-        _unlink_otp_safely()
-        return None
+        # Reject symlinks, special files, foreign owners, or oversized payloads
+        if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            continue
+        if st.st_uid != os.getuid():
+            continue
+        if st.st_size <= 0 or st.st_size > OTP_MAX_BYTES:
+            _unlink_otp_safely(otp_path)
+            continue
 
-    try:
-        with open(OTP_HANDOFF_PATH, "rb") as f:
-            raw = f.read(OTP_MAX_BYTES + 1)
-        if len(raw) > OTP_MAX_BYTES:
-            _unlink_otp_safely()
-            return None
-        data = json.loads(raw.decode("ascii"))
-    except Exception:
-        _unlink_otp_safely()
-        return None
+        try:
+            with open(otp_path, "rb") as f:
+                raw = f.read(OTP_MAX_BYTES + 1)
+            if len(raw) > OTP_MAX_BYTES:
+                _unlink_otp_safely(otp_path)
+                continue
+            data = json.loads(raw.decode("ascii"))
+        except Exception:
+            _unlink_otp_safely(otp_path)
+            continue
 
-    if not isinstance(data, dict) or data.get("v") != 1:
-        _unlink_otp_safely()
-        return None
+        if not isinstance(data, dict) or data.get("v") != 1:
+            _unlink_otp_safely(otp_path)
+            continue
 
-    code = data.get("code")
-    if not isinstance(code, str) or not _OTP_STRICT_RE.fullmatch(code):
-        _unlink_otp_safely()
-        return None
+        code = data.get("code")
+        if not isinstance(code, str) or not _OTP_STRICT_RE.fullmatch(code):
+            _unlink_otp_safely(otp_path)
+            continue
 
-    try:
-        ts = int(data.get("ts") or 0)
-        ttl = min(OTP_MAX_TTL_SECONDS, max(10, int(data.get("ttl") or OTP_MAX_TTL_SECONDS)))
-    except Exception:
-        _unlink_otp_safely()
-        return None
+        try:
+            ts = int(data.get("ts") or 0)
+            ttl = min(OTP_MAX_TTL_SECONDS, max(10, int(data.get("ttl") or OTP_MAX_TTL_SECONDS)))
+        except Exception:
+            _unlink_otp_safely(otp_path)
+            continue
 
-    now = int(time.time())
-    age = now - ts
-    if age < -10 or age > ttl:
-        _unlink_otp_safely()
-        return None
+        now = int(time.time())
+        age = now - ts
+        if age < -10 or age > ttl:
+            _unlink_otp_safely(otp_path)
+            continue
 
-    sender = _OTP_SENDER_CLEAN_RE.sub("", str(data.get("sender") or "")).strip()[:24] or "SMS"
-    return {
-        "code": code,
-        "sender": sender,
-        "ts": ts,
-        "remainingSec": max(0, ttl - max(0, age)),
-    }
+        sender = _OTP_SENDER_CLEAN_RE.sub("", str(data.get("sender") or "")).strip()[:24] or "SMS"
+        return {
+            "code": code,
+            "sender": sender,
+            "ts": ts,
+            "remainingSec": max(0, ttl - max(0, age)),
+        }
+    return None
 
 
 def _normalize_url(raw: str) -> str:
@@ -432,7 +441,7 @@ class ControlState:
             pass
 
     def _otp_watcher_loop(self) -> None:
-        """Watch FishMessage OTP file off the UI thread and wake long-poll immediately on change."""
+        """Watch Tech-Message OTP file off the UI thread and wake long-poll immediately on change."""
         while True:
             try:
                 otp = read_validated_otp()

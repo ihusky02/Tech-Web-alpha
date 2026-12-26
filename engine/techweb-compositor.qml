@@ -7,6 +7,8 @@ import QtWayland.Compositor 1.3
 WaylandCompositor {
     id: compositor
 
+    // Immutable Tech Suite package identifier — DO NOT CHANGE across releases
+    readonly property string techAppId: "tech.web.com.pl"
     socketName: "wayland-techweb"
     property int uiScale: 3
     property int renderScale: 2

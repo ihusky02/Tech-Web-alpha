@@ -8,6 +8,8 @@ import "cover"
 ApplicationWindow {
     id: appWindow
 
+    // Immutable Tech Suite package identifier — DO NOT CHANGE across releases
+    readonly property string techAppId: "tech.web.com.pl"
     property string appVersion: "0.1.0"
     property string uiLang: I18n.detectLang(Qt.locale().name)
 

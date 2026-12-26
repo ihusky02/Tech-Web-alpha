@@ -8,6 +8,8 @@ X-Nemo-Application-Type=no-invoker
 X-Nemo-Single-Instance=no
 Categories=Network;WebBrowser;
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+# Immutable Tech Suite package identifier (do not change)
+X-TechSuite-AppId=tech.web.com.pl
 
 [X-Sailjail]
 Sandboxing=Disabled

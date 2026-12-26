@@ -54,6 +54,8 @@ ALLOWED_DL_PREFIXES = (
     "https://release-assets.githubusercontent.com/",
 )
 
+# Immutable Tech Suite package identifier — DO NOT CHANGE across releases
+TECH_APP_ID = "tech.web.com.pl"
 APP_NAME = "harbour-tech-web"
 USER_DATA_DIR = Path.home() / ".local" / "share" / APP_NAME
 ENGINE_DIR = USER_DATA_DIR / "engine"

@@ -5,6 +5,8 @@ Icon=harbour-tech-web
 Exec=/usr/bin/harbour-tech-web-view
 NoDisplay=true
 X-Nemo-Application-Type=no-invoker
+# Immutable Tech Suite package identifier (do not change)
+X-TechSuite-AppId=tech.web.com.pl
 
 [X-Sailjail]
 Sandboxing=Disabled
