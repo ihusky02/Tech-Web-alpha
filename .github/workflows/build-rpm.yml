@@ -1,0 +1,126 @@
+name: Build & Release Sailfish OS RPM
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (e.g. v0.2.8). Defaults to VERSION file.'
+        required: false
+        default: ''
+      upload_release:
+        description: 'Upload built RPM to the matching GitHub Release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  APP_TITLE: Tech-Web
+  PACKAGE_NAME: harbour-tech-web
+  RPM_ARCH: aarch64
+  SPEC_FILE: rpm/harbour-tech-web.spec
+
+jobs:
+  build-rpm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and release flags
+        id: meta
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            RAW_VER="${TAG#v}"
+            DO_UPLOAD="true"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+            RAW_VER="${TAG#v}"
+            DO_UPLOAD="${{ inputs.upload_release }}"
+          else
+            RAW_VER="$(tr -d '[:space:]' < VERSION)"
+            TAG="v${RAW_VER}"
+            DO_UPLOAD="${{ inputs.upload_release }}"
+          fi
+          RPM_VER="${RAW_VER//-/\~}"
+          IS_PRERELEASE="false"
+          case "${RAW_VER}" in
+            *-*) IS_PRERELEASE="true" ;;
+          esac
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "raw_ver=${RAW_VER}" >> "${GITHUB_OUTPUT}"
+          echo "rpm_ver=${RPM_VER}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "do_upload=${DO_UPLOAD}" >> "${GITHUB_OUTPUT}"
+          echo "Building ${PACKAGE_NAME} RPM_VER=${RPM_VER} ARCH=${RPM_ARCH} (tag=${TAG}, prerelease=${IS_PRERELEASE})"
+
+      - name: Build RPM package in Fedora container
+        env:
+          RPM_VER: ${{ steps.meta.outputs.rpm_ver }}
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src" \
+            -w /src \
+            -e PACKAGE_NAME="${PACKAGE_NAME}" \
+            -e RPM_ARCH="${RPM_ARCH}" \
+            -e SPEC_FILE="${SPEC_FILE}" \
+            -e RPM_VER="${RPM_VER}" \
+            fedora:40 bash -euo pipefail -c '
+              dnf -y install --setopt=install_weak_deps=False rpm-build tar gzip >/dev/null
+              TOPDIR="/tmp/rpmbuild"
+              mkdir -p "${TOPDIR}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+              tar --exclude=.git --exclude=.github --exclude=dist --exclude=screenshots \
+                  --transform "s,^\.,${PACKAGE_NAME}-${RPM_VER}," \
+                  -czf "${TOPDIR}/SOURCES/${PACKAGE_NAME}-${RPM_VER}.tar.gz" .
+              rpmbuild -bb \
+                --target "${RPM_ARCH}" \
+                --define "_topdir ${TOPDIR}" \
+                --define "_pkg_version ${RPM_VER}" \
+                "${SPEC_FILE}"
+              cp -v "${TOPDIR}/RPMS/${RPM_ARCH}/${PACKAGE_NAME}-${RPM_VER}"-*.rpm /src/dist/
+              cd /src/dist
+              for f in *.rpm; do
+                sha256sum "$f" > "${f}.sha256"
+                echo "=== RPM Info: $f ==="
+                rpm -qp --info "$f"
+                echo "=== RPM Requires: $f ==="
+                rpm -qp --requires "$f"
+                echo "=== RPM Files: $f ==="
+                rpm -qp --list "$f"
+              done
+            '
+
+      - name: Upload RPM build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_NAME }}-${{ steps.meta.outputs.rpm_ver }}-${{ env.RPM_ARCH }}
+          path: |
+            dist/*.rpm
+            dist/*.rpm.sha256
+
+      - name: Publish RPM to GitHub Release
+        if: steps.meta.outputs.do_upload == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.rpm dist/*.rpm.sha256 --clobber
+          else
+            EXTRA_ARGS=""
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              EXTRA_ARGS="--prerelease"
+            fi
+            gh release create "${TAG}" dist/*.rpm dist/*.rpm.sha256 \
+              --title "${APP_TITLE} ${TAG}" \
+              --generate-notes \
+              ${EXTRA_ARGS}
+          fi
