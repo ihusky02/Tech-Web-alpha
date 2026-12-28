@@ -4,7 +4,7 @@
 
 Name:       harbour-tech-web
 Summary:    Adaptive Chromium Browser & Shared WebApp/PWA Engine for Sailfish OS
-Version:    %{?_pkg_version:%{_pkg_version}}%{!?_pkg_version:0.2.8}
+Version:    %{?_pkg_version:%{_pkg_version}}%{!?_pkg_version:0.2.8~alpha.3}
 Release:    1
 License:    GPL-3.0-or-later
 URL:        https://github.com/ihusky02/Tech-Web

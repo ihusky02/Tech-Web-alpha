@@ -797,6 +797,15 @@ WaylandCompositor {
             color: "#090f1c"
             title: compositor.initialTitle
 
+            onClosing: {
+                close.accepted = true
+                compositor.bridgeRequest("POST", "/power/wake", {}, null)
+                if (compositor.activeToplevel) {
+                    try { compositor.activeToplevel.sendClose() } catch (e) {}
+                }
+                Qt.quit()
+            }
+
             readonly property int s: Math.max(1, compositor.uiScale)
             readonly property int navBarHeight: compositor.isWebApp
                 ? (compositor.webAppBarCollapsed ? 0 : Math.round(42 * s))

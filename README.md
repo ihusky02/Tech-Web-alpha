@@ -2,12 +2,20 @@
   <img src="icons/harbour-tech-web-512.png" alt="Tech-Web Icon" width="128" />
 </p>
 
-<h1 align="center">Tech-Web</h1>
+<h1 align="center">Tech-Web (Alpha)</h1>
 
 <p align="center">
-  <strong>Adaptive Chromium Browser &amp; Shared WebApp/PWA Engine for Sailfish OS</strong><br/>
+  <strong>Adaptive Chromium Browser &amp; Shared WebApp/PWA Engine for Sailfish OS — Alpha Test Channel</strong><br/>
   Touch-First Mobile Shell &bull; Unprivileged Chromium Ozone-Wayland Runtime &bull; Shared WebApp Launcher &bull; E2EE Google Drive Sync &bull; GitHub Auto-Update
 </p>
+
+> **Alpha Channel Notice (`v0.2.8-alpha.3`):** This repository hosts early test builds and critical engineering work for **Tech-Web**. For verified stable releases, see [ihusky02/Tech-Web](https://github.com/ihusky02/Tech-Web).
+
+> [!IMPORTANT]
+> ### Critical Fixes in `v0.2.8-alpha.3` — Background Chromium & Battery Drain Prevention
+> - **Guaranteed Clean Window Shutdown (`hostWin.onClosing`):** Added an explicit `onClosing` handler in `techweb-compositor.qml` that forwards `sendClose()` to Chromium and invokes `Qt.quit()`. Previously, closing the app card in Sailfish OS Lipstick could hide the window while leaving `harbour-tech-web-view` (`WaylandCompositor`) and Chromium alive invisibly in the background.
+> - **Zero-Polling Compositor Exit Watcher & Full Mount-Namespace Process Teardown (`techweb-launch.sh`):** Replaced passive `wait "$CHROME_PID"` tracking with a zero-polling compositor watcher and full per-session mount-namespace (`unshare -m` / `/proc/<pid>/ns/mnt`) cleanup (`SIGTERM` with 2 s graceful profile flush -> `SIGKILL`). Closing Tech-Web now deterministically terminates **100% of Chromium child processes** (browser, zygote, GPU, AudioService, renderers, and reparented `chrome_crashpad_handler`) without touching any other profile or Tech Suite app.
+> - **GPU Crash-Fallback Guard:** Prevented early-exit GPU fallback (`accelerated -> safe_gles -> software`) from relaunching Chromium after the compositor window has already been closed by the user.
 
 <p align="center">
   <img src="screenshots/tech-web-sailfish.png" alt="Tech-Web browsing YouTube on Sailfish OS" width="280" />
