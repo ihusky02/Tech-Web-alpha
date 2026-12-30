@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Drop-in TechApps Settings plugin helper for Tech-Web; bridges Sailfish OS System Settings
+# with Tech-Web's graphics, DRM, search engine, site permissions, and PIN-gated Parental Controls.
 """techweb_settings_helper.py - Drop-in TechApps Settings plugin helper for Tech-Web.
 
 Hosts unified Tech-Web settings including Parental Control, Adult/Child profiles,
@@ -14,6 +16,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+# === Paths, Defaults & Dynamic Module Loaders ===
+# Locates Tech-Web user files and dynamically imports search_engines.py and parental_core.py.
 TW_DATA = Path.home() / ".local" / "share" / "harbour-tech-web"
 TW_SETTINGS = TW_DATA / "settings.json"
 TW_GPU = TW_DATA / "gpu_profile.json"
@@ -96,6 +100,8 @@ def _load_parental_core():
     return None
 
 
+# === JSON, Version, Channel & Locale Helpers ===
+# Provides atomic JSON reads/writes, release version lookup, update-channel files, and locale detection.
 def _data_dir() -> Path:
     env_override = os.environ.get("TECHWEB_DATA_DIR")
     if env_override:
@@ -192,6 +198,8 @@ def get_system_language() -> str:
     return "en"
 
 
+# === Settings Read/Write API ===
+# Exposes combined browser/GPU/DRM/permission/search settings with PIN enforcement in Child mode.
 def get_parental_status() -> Dict[str, Any]:
     pc = _load_parental_core()
     if pc is None:
@@ -361,6 +369,8 @@ def save_settings(patch: Dict[str, Any], pin: str = "") -> Dict[str, Any]:
     return get_settings()
 
 
+# === Guardian PIN, Profile Switching, Audit Logs & Hub Summary ===
+# Wraps parental_core guardian operations for QML and formats the localized TechApps hub summary.
 def unlock_guardian(pin: str) -> Dict[str, Any]:
     pc = _load_parental_core()
     if pc is None:

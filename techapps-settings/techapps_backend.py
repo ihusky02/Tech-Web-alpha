@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Pluggable Sailfish OS System Settings hub backend that discovers installed Tech-* app
+# manifests in apps.d/, queries their summary helpers, and returns metadata to TechAppsSettings.qml.
 """techapps_backend.py - Pluggable Sailfish OS System Settings hub backend for TechApps.
 
 Dynamically discovers installed Tech-* application plugins registered in:
@@ -18,6 +20,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+# === Hub Paths & Asset Lookup Helpers ===
+# Defines hub directories and resolves installed app hicolor icons and runtime/system versions.
 BASE_DIR = Path(__file__).resolve().parent
 APPS_D_DIR = BASE_DIR / "apps.d"
 SHARE_DIR = Path.home() / ".local" / "share"
@@ -51,6 +55,8 @@ def _read_version(package_name: str) -> str:
     return ""
 
 
+# === Plugin Manifest Loader & Overview API ===
+# Parses apps.d/*.json manifests, calls each plugin's summary helper, and builds the sorted overview.
 def _load_plugin_meta(manifest_path: Path) -> Dict[str, Any] | None:
     try:
         meta = json.loads(manifest_path.read_text(encoding="utf-8"))

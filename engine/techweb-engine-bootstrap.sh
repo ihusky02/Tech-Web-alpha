@@ -1,9 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# techweb-engine-bootstrap.sh - Install minimal isolated Debian ARM64 Chromium Ozone-Wayland runtime
-# into ~/.local/share/harbour-tech-web/engine/rootfs without requiring Flatpak or Android VM.
+# Bootstraps an isolated Debian bookworm Chromium Ozone-Wayland rootfs in user storage
+# (~/.local/share/harbour-tech-web/engine/rootfs) using unprivileged Linux user namespaces.
 set -euo pipefail
 
+# === Architecture Detection & Bootstrap Paths ===
+# Resolves host CPU architecture, LinuxContainers mirror URL, and staging directories.
 PATH="/usr/sbin:/sbin:${PATH}"
 export PATH
 
@@ -36,6 +38,9 @@ stage() {
     echo "STAGE:$1:$2"
 }
 
+# === Debian Rootfs Download, SHA-256 Verification & Extraction ===
+# Fetches the latest bookworm rootfs tarball, validates its SHA-256 digest against SHA256SUMS,
+# extracts it inside an unprivileged user namespace, and configures minimal apt/DNS settings.
 if [ -x "${ROOTFS}/usr/bin/chromium" ] && [ "${1:-}" != "--force" ]; then
     stage "ready" "Chromium engine is already installed"
     exit 0
@@ -88,6 +93,9 @@ APT::Sandbox::User "root";
 Acquire::Languages "none";
 EOF
 
+# === Chromium Package Installation & Atomic Activation ===
+# Installs Chromium, Mesa GLES/EGL, Wayland, PulseAudio, and Noto fonts inside the chroot,
+# verifies the binary version, and atomically swaps the new rootfs into place.
 stage "installing_chromium" "Installing Chromium Ozone-Wayland, Mesa GLES/EGL, audio & fonts..."
 
 unshare -U -r ${UNSHARE_EXTRA} -m /bin/sh -c "

@@ -1,9 +1,13 @@
+// Sailfish Silica page showing detected GPU/RAM/screen hardware and allowing users to customize
+// Chromium rendering mode (Auto/EGL/Safe GLES/Software), display scale factor, and default viewport.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: gfxPage
 
+    // === Graphics Profile Selection State ===
+    // Holds user overrides for GPU mode, viewport UA, and scale factor prior to saving.
     property string chosenMode: appWindow.hwProfile.preferredMode || "auto"
     property string chosenUa: appWindow.hwProfile.defaultUa || "mobile"
     property real chosenScale: appWindow.hwProfile.scaleFactor || 2.5
@@ -16,6 +20,8 @@ Page {
         return 0
     }
 
+    // === Detected Hardware Summary & Rendering Controls ===
+    // Displays probed GPU/driver/RAM/Wayland metrics alongside controls to apply settings or reinstall the engine.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

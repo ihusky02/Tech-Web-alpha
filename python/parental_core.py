@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Shared Parental Control engine providing Adult/Child profile isolation, PBKDF2-hashed
+# 6-digit Guardian PINs with exponential lockout, HMAC-sealed policy storage, and hash-chained SQLite audits.
 """parental_core.py - Shared Parental Control, Profile Isolation, 6-Digit PIN & Audit Log engine.
 
 Used across:
@@ -34,6 +36,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+# === Constants, Lockout Schedule & Child Default Bookmarks ===
+# Configures PBKDF2 parameters, lockout thresholds, blocked internal URLs, and locale-aware child bookmarks.
 APP_NAME = "harbour-tech-web"
 PIN_RE = re.compile(r"^[0-9]{6}$")
 RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -117,6 +121,8 @@ BLOCKED_INTERNAL_PREFIXES: Tuple[str, ...] = (
 _CORE_LOCK = threading.RLock()
 
 
+# === Policy Storage & HMAC Integrity Sealing ===
+# Loads and atomically writes parental_policy.json with PBKDF2 hashing and HMAC-SHA256 tamper seals.
 def _data_dir(base_dir: Optional[Path] = None) -> Path:
     if base_dir is not None:
         return Path(base_dir)
@@ -244,6 +250,8 @@ def _load_policy(base_dir: Optional[Path] = None) -> Tuple[Dict[str, Any], bool]
     return pol, tampered
 
 
+# === Hash-Chained SQLite Audit Log & Tamper Verification ===
+# Manages WAL-mode visits and security_events tables, retention pruning, and full hash-chain verification.
 def _open_audit_db(base_dir: Optional[Path] = None) -> sqlite3.Connection:
     d = _data_dir(base_dir)
     d.mkdir(parents=True, exist_ok=True)
@@ -433,6 +441,8 @@ def verify_audit_integrity(base_dir: Optional[Path] = None) -> Dict[str, Any]:
         }
 
 
+# === Profile Status, Initial Setup & PIN Management ===
+# Handles first-run onboarding, constant-time PIN verification with lockouts, recovery codes, and profile switches.
 def _generate_recovery_code() -> str:
     chars = [secrets.choice(RECOVERY_ALPHABET) for _ in range(8)]
     return "".join(chars[:4]) + "-" + "".join(chars[4:])
@@ -851,6 +861,8 @@ def switch_profile(
         return get_status(base_dir)
 
 
+# === Child Visit Logging, Bypass Recording & Guardian Audit Reports ===
+# Logs browsing activity exclusively in Child mode, records bypass attempts, and serves PIN-gated reports.
 def record_visit(
     url: str,
     title: str = "",

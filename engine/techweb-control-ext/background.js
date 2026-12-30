@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Tech-Web MV3 Shell Bridge - Service Worker (no remote debugging port required) */
+// Manifest V3 service worker for Tech-Web's built-in control extension.
+// Bridges tab navigation, mobile/desktop viewport headers, TikTok app-trap redirects,
+// Child profile guards, sensor queries, and Maliit text commands with techweb-control-bridge.py.
 importScripts("config.js");
 
+// === Bridge Configuration, Viewport Constants & DNR Header Sync ===
+// Configures loopback bridge URL, mobile/desktop UA and zoom rules, and TikTok web-UI overrides.
 const BRIDGE = (typeof TECHWEB_BRIDGE_URL === "string" && TECHWEB_BRIDGE_URL)
   ? TECHWEB_BRIDGE_URL
   : "http://127.0.0.1:19223";
@@ -94,7 +98,9 @@ async function syncViewportHeaders(mode) {
   } catch (e) {}
 }
 
-async function applyTabZoom(tabId, knownUrl) {
+const lastZoomKeyByTab = new Map();
+
+async function applyTabZoom(tabId, knownUrl, force) {
   if (!chrome.tabs || typeof chrome.tabs.setZoom !== "function") return;
   let tabUrl = String(knownUrl || "");
   if (!tabUrl) {
@@ -103,24 +109,31 @@ async function applyTabZoom(tabId, knownUrl) {
       tabUrl = String((t && t.url) || "");
     } catch (e) {}
   }
+  const isTikTok = isTikTokHostUrl(tabUrl);
+  const zoomKey = `${currentViewportMode}|${isTikTok ? 1 : 0}`;
+  if (!force && lastZoomKeyByTab.get(tabId) === zoomKey) {
+    return;
+  }
   // Keep tiktok.com at 1.0x (500 CSS px) so TikTok's full web search & 483px login modal fit 100% on screen
-  const targetZoom = (currentViewportMode === "desktop" || isTikTokHostUrl(tabUrl)) ? DESKTOP_ZOOM : MOBILE_ZOOM;
+  const targetZoom = (currentViewportMode === "desktop" || isTikTok) ? DESKTOP_ZOOM : MOBILE_ZOOM;
   try {
     await chrome.tabs.setZoomSettings(tabId, { mode: "automatic", scope: "per-tab" }).catch(() => {});
     const cur = await chrome.tabs.getZoom(tabId).catch(() => 0);
     if (Math.abs(Number(cur || 0) - targetZoom) > 0.02) {
       await chrome.tabs.setZoom(tabId, targetZoom).catch(() => {});
     }
+    lastZoomKeyByTab.set(tabId, zoomKey);
   } catch (e) {}
 }
 
 async function setViewportMode(mode, reloadActive) {
   currentViewportMode = (mode === "desktop") ? "desktop" : "mobile";
+  lastZoomKeyByTab.clear();
   await syncViewportHeaders(currentViewportMode);
   try {
     const allTabs = await chrome.tabs.query({ currentWindow: true });
     for (const t of allTabs) {
-      await applyTabZoom(t.id);
+      await applyTabZoom(t.id, t.url, true);
     }
     if (reloadActive) {
       const active = await getActiveTab();
@@ -131,6 +144,8 @@ async function setViewportMode(mode, reloadActive) {
   } catch (e) {}
 }
 
+// === TikTok App-Trap Unwrapping & Child Profile Guards ===
+// Rewrites TikTok onelink/download redirects back to web URLs and blocks internal chrome:// pages in Child mode.
 function resolveTikTokAppTrapUrl(u) {
   const s = String(u || "");
   if (!s) return "";
@@ -205,6 +220,8 @@ function isBlockedInternalUrl(u) {
   return BLOCKED_INTERNAL_PREFIXES.some((p) => low.startsWith(p));
 }
 
+// === Bridge State Sync, Command Execution & Long-Poll Loop ===
+// Pushes tab lists to the QML compositor and executes queued navigation, tab, IM, and calendar commands.
 async function postJson(path, body) {
   try {
     await fetch(BRIDGE + path, {
@@ -215,6 +232,15 @@ async function postJson(path, body) {
   } catch (e) {
     // Bridge may be restarting
   }
+}
+
+let pushTabsTimer = null;
+function schedulePushTabsState(delayMs = 80) {
+  if (pushTabsTimer !== null) return;
+  pushTabsTimer = setTimeout(() => {
+    pushTabsTimer = null;
+    pushTabsState();
+  }, delayMs);
 }
 
 async function pushTabsState() {
@@ -347,25 +373,38 @@ async function executeCommand(cmd) {
 async function pollLoop() {
   if (polling) return;
   polling = true;
-  while (polling) {
-    try {
-      const resp = await fetch(BRIDGE + "/ext/poll", { cache: "no-store" });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data && Array.isArray(data.commands)) {
-          for (const cmd of data.commands) {
-            await executeCommand(cmd);
+  try {
+    while (polling) {
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 22000) : null;
+      try {
+        const resp = await fetch(BRIDGE + "/ext/poll", {
+          cache: "no-store",
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (timer !== null) clearTimeout(timer);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && Array.isArray(data.commands)) {
+            for (const cmd of data.commands) {
+              await executeCommand(cmd);
+            }
           }
+        } else {
+          await new Promise((r) => setTimeout(r, 400));
         }
-      } else {
-        await new Promise((r) => setTimeout(r, 400));
+      } catch (e) {
+        if (timer !== null) clearTimeout(timer);
+        await new Promise((r) => setTimeout(r, 500));
       }
-    } catch (e) {
-      await new Promise((r) => setTimeout(r, 500));
     }
+  } finally {
+    polling = false;
   }
 }
 
+// === Tab, Message, Keepalive & Sensor Script Registration ===
+// Reacts to tab updates, relays focus/calendar/longpress/sensor messages, and registers MAIN-world sensors.
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   const curUrl = String(info.url || (tab && tab.url) || "");
   const tiktokWebDest = curUrl ? resolveTikTokAppTrapUrl(curUrl) : "";
@@ -402,11 +441,11 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
     }
   }
   if (info.url) postJson("/ext/calendar", { hasEvent: false });
-  if (info.status || info.title || info.url) pushTabsState();
+  if (info.status || info.title || info.url) schedulePushTabsState();
 });
 chrome.tabs.onActivated.addListener(() => {
   postJson("/ext/calendar", { hasEvent: false });
-  pushTabsState();
+  schedulePushTabsState(20);
 });
 chrome.tabs.onCreated.addListener((tab) => {
   if (tab && typeof tab.id === "number") {
@@ -415,13 +454,14 @@ chrome.tabs.onCreated.addListener((tab) => {
     if (tiktokWebDest) {
       chrome.tabs.update(tab.id, { url: tiktokWebDest }).catch(() => {});
     }
-    applyTabZoom(tab.id);
+    applyTabZoom(tab.id, pending, true);
   }
-  pushTabsState();
+  schedulePushTabsState(40);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   lastLoggedUrlByTab.delete(tabId);
-  pushTabsState();
+  lastZoomKeyByTab.delete(tabId);
+  schedulePushTabsState(40);
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -490,20 +530,12 @@ if (chrome.alarms) {
   });
 }
 
-if (chrome.scripting && chrome.scripting.registerContentScripts) {
-  chrome.scripting.registerContentScripts([{
-    id: "techweb-main-sensors",
-    matches: ["<all_urls>"],
-    js: ["page-sensors.js"],
-    runAt: "document_start",
-    world: "MAIN",
-    allFrames: true
-  }]).catch(() => {});
-}
+// page-sensors.js is statically declared in manifest.json (world: MAIN, all_frames: true).
+// Avoid duplicate dynamic registration via chrome.scripting.registerContentScripts.
 
 syncViewportHeaders(currentViewportMode);
 chrome.tabs.query({ currentWindow: true }).then((tabs) => {
-  for (const t of tabs) applyTabZoom(t.id);
+  for (const t of tabs) applyTabZoom(t.id, t.url, true);
 }).catch(() => {});
 pushTabsState();
 pollLoop();

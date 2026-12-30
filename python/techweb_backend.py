@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Core PyOtherSide Python 3 backend for Tech-Web on Sailfish OS: hardware/GPU profiling,
+# Chromium rootfs bootstrap, WebApps, bookmarks & AES-256-GCM password vault, Google Drive
+# E2EE sync, GitHub Releases updater, Widevine L3 DRM, and site permissions management.
 """techweb_backend.py - Core Python 3 backend for Tech-Web (Sailfish OS).
 
 Pure Python 3 standard library + system OpenSSL libcrypto (via ctypes) for
@@ -209,6 +212,9 @@ DEFAULT_BOOKMARKS: List[Dict[str, Any]] = [
 ]
 
 
+# === Core Utilities, Versioning & Runtime Discovery ===
+# Emits PyOtherSide events, performs atomic JSON I/O, detects locale/version/update channels,
+# and locates engine launch scripts across runtime overrides and system installations.
 def _emit(event: str, payload: Dict[str, Any]) -> None:
     if pyotherside is not None:
         try:
@@ -340,12 +346,18 @@ def consume_start_page() -> str:
 
 
 def get_engine_log_tail(max_lines: int = 35) -> str:
-    """Return last lines of engine_last.log for in-app crash diagnostics."""
+    """Return last lines of engine_last.log for in-app crash diagnostics (tail-read only)."""
     log_path = USER_DATA_DIR / "engine_last.log"
     try:
         if not log_path.is_file():
             return ""
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        size = log_path.stat().st_size
+        read_bytes = min(size, 65536)
+        with log_path.open("rb") as fh:
+            if size > read_bytes:
+                fh.seek(size - read_bytes)
+            chunk = fh.read(read_bytes).decode("utf-8", errors="replace")
+        lines = chunk.splitlines()
         return "\n".join(lines[-max(5, int(max_lines)):])
     except OSError:
         return ""
@@ -393,10 +405,9 @@ def _find_engine_script(filename: str) -> Optional[Path]:
     return None
 
 
-# ============================================================================
-# 1. Pure-stdlib + libcrypto AES-256-GCM (100% compatible with Chrome WebCrypto)
-# ============================================================================
-
+# === OpenSSL libcrypto AES-256-GCM Envelope Encryption ===
+# Implements PBKDF2-HMAC-SHA256 key derivation and AES-256-GCM encrypt/decrypt via ctypes
+# libcrypto, wire-compatible with the Chrome MV3 companion extension's Web Crypto API.
 _LIBCRYPTO: Optional[ctypes.CDLL] = None
 
 
@@ -554,10 +565,9 @@ def decrypt_envelope(env: Dict[str, Any], master_password: str) -> Any:
     return json.loads(plaintext.decode("utf-8"))
 
 
-# ============================================================================
-# 2. Adaptive Hardware, Screen & GPU Profiler
-# ============================================================================
-
+# === Adaptive Hardware, Screen & GPU Profiler ===
+# Probes RAM, GPU driver/GLES/Vulkan capabilities, and user namespaces to select the optimal
+# Chromium rendering mode (accelerated, safe_gles, or software) and DPI scale factor.
 def _read_ram_mb() -> Tuple[int, int]:
     total_mb = 4096
     avail_mb = 1500
@@ -735,10 +745,9 @@ def save_graphics_settings(gpu_mode: str, scale_override: float = 0.0, default_u
     )
 
 
-# ============================================================================
-# 3. Chromium Runtime Bootstrap & WebApp / Browser Launcher
-# ============================================================================
-
+# === Chromium Engine Bootstrap & Browser Launcher ===
+# Reports rootfs status, runs techweb-engine-bootstrap.sh with live progress, exports bookmarks
+# to Chromium, manages search engines, and launches browser/WebApp sessions.
 def get_engine_status() -> Dict[str, Any]:
     _ensure_dirs()
     chromium_bin = ROOTFS_DIR / "usr" / "bin" / "chromium"
@@ -948,8 +957,8 @@ def launch_url(
         return {"ok": False, "error": str(exc)}
 
 
-# --- WebApps / PWA Registry ---
-
+# === WebApps / PWA Registry & App-Grid Shortcuts ===
+# Manages saved WebApp definitions and creates/removes Sailfish OS .desktop launcher shortcuts.
 def _safe_id(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", (name or "app").lower()).strip("-")
     return (slug[:24] or "webapp")
@@ -1043,10 +1052,8 @@ def remove_webapp_shortcut(webapp_id: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
-# ============================================================================
-# 4. Bookmarks & E2EE Password Vault (+ Chrome CSV Import)
-# ============================================================================
-
+# === Bookmarks & Parental Profile Helpers ===
+# Delegates bookmark tree CRUD to bookmarks_store and forwards profile setup/switch actions to parental_core.
 def list_bookmarks() -> List[Dict[str, Any]]:
     _ensure_dirs()
     if parental_core is not None and parental_core.get_active_chromium_profile() == "child":
@@ -1180,6 +1187,8 @@ def delete_bookmark(bm_id: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
+# === Encrypted Password Vault & Chrome CSV Importer ===
+# Unlocks/locks the AES-256-GCM password vault in memory, manages credentials, and imports Chrome CSV exports.
 def vault_status() -> Dict[str, Any]:
     _ensure_dirs()
     with _VAULT_LOCK:
@@ -1327,10 +1336,9 @@ def import_chrome_passwords_csv(csv_path_or_content: str) -> Dict[str, Any]:
         return {"ok": True, "imported": added}
 
 
-# ============================================================================
-# 5. Google Drive E2EE Sync (OAuth2 Device Flow + appDataFolder)
-# ============================================================================
-
+# === Google Drive E2EE Sync (OAuth2 Device Flow) ===
+# Authenticates via OAuth2 Device Flow, refreshes tokens, and performs encrypted two-way merges
+# of bookmarks and passwords in Google Drive's private appDataFolder.
 def get_sync_status() -> Dict[str, Any]:
     _ensure_dirs()
     cfg = _read_json(SYNC_CONFIG_FILE, {})
@@ -1567,10 +1575,9 @@ def sync_now_gdrive() -> Dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
-# ============================================================================
-# 6. Built-in GitHub Releases Tag Auto-Updater (ihusky02/Tech-Web)
-# ============================================================================
-
+# === GitHub Releases Auto-Updater ===
+# Checks ihusky02/Tech-Web (stable/alpha) releases, verifies SHA-256 checksums, and stages
+# user-space runtime updates into ~/.local/share/harbour-tech-web/runtime/.
 def _should_auto_check() -> bool:
     try:
         if UPDATE_META_FILE.is_file():
@@ -1779,10 +1786,9 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
     threading.Thread(target=_worker, daemon=True).start()
 
 
-# ============================================================================
-# 7. Verified Widevine DRM (L3, Sandboxed, Opt-In)
-# ============================================================================
-
+# === Opt-In Widevine L3 DRM Installer & Probe ===
+# Downloads, verifies, and extracts ARM64 Widevine CDM from official Google Chrome packages,
+# manages per-profile component hints, and runs live EME support probes.
 def _widevine_so_path() -> Path:
     return WIDEVINE_DIR / "_platform_specific" / "linux_arm64" / "libwidevinecdm.so"
 
@@ -2441,6 +2447,9 @@ _PERM_ALLOWED_VALUES: Dict[str, Tuple[int, ...]] = {
 }
 
 
+# === Site Permissions & Privacy Defaults ===
+# Reads, persists, and syncs default content-setting policies (geolocation, camera, mic, sensors,
+# notifications, clipboard) into Chromium's Default/Preferences file.
 def _apply_permissions_to_profile(perms: Dict[str, int], clear_exceptions: bool = False) -> None:
     def_dir = PROFILES_DIR / "default" / "Default"
     pref_path = def_dir / "Preferences"

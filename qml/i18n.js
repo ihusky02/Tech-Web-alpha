@@ -1,5 +1,9 @@
 .pragma library
+// Lightweight localization catalog and string formatter for Tech-Web's Sailfish Silica UI
+// supporting English, Polish, German, French, and Spanish with automatic English fallback.
 
+// === Localized String Catalog ===
+// Maps UI keys to translated labels across supported languages (en, pl, de, fr, es).
 var STRINGS = {
     en: {
         app_subtitle: "Adaptive Chromium Browser & WebApp Engine",
@@ -555,6 +559,8 @@ var STRINGS = {
     }
 }
 
+// === Locale Detection & Placeholder Formatting ===
+// Resolves 2-letter language codes from Qt locales and interpolates {key} placeholders.
 function detectLang(localeName) {
     var s = String(localeName || "").toLowerCase()
     var code = s.split(/[_\-\.@]/)[0]

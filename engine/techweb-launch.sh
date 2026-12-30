@@ -1,11 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# techweb-launch.sh - Adaptive Chromium Ozone-Wayland launcher for Sailfish OS (Browser & WebApp/PWA modes)
+# Adaptive Chromium Ozone-Wayland launcher for Tech-Web on Sailfish OS, supporting both
+# full browser and isolated WebApp/PWA modes with per-profile Wayland sockets and GPU fallback.
 #
 # Usage:
 #   techweb-launch.sh --url "https://example.com" [--profile default] [--webapp-id ytmusic] [--title "YouTube Music"] [--gpu auto|accelerated|safe_gles|software] [--scale 2.5] [--ua mobile|desktop]
 set -eu
 
+# === Environment, User-Namespace Detection & CLI Arguments ===
+# Probes unshare capabilities, resolves runtime/engine paths, and parses launcher flags.
 PATH="/usr/sbin:/sbin:${PATH}"
 export PATH
 
@@ -59,6 +62,15 @@ done
 
 mkdir -p "$DATA_DIR" "$PROFILES_DIR"
 
+# Rotate engine_last.log once it exceeds 512 KB so logs stay readable and never fill user storage
+if [ -f "$LOG_FILE" ]; then
+    LOG_BYTES="$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)"
+    if [ "${LOG_BYTES:-0}" -gt 524288 ]; then
+        mv -f "$LOG_FILE" "${DATA_DIR}/engine_prev.log" 2>/dev/null || : > "$LOG_FILE"
+    fi
+fi
+printf '\n=== Tech-Web launch %s profile=%s gpu=%s ua=%s ===\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" "$PROFILE_NAME" "$GPU_MODE" "$UA_MODE" >>"$LOG_FILE" 2>/dev/null || true
+
 # Ensure WAYLAND_DISPLAY is populated when launched directly from Sailfish App Grid
 if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     if [ -S /run/display/wayland-0 ]; then
@@ -75,6 +87,9 @@ if [ ! -x "${ROOTFS}/usr/bin/chromium" ]; then
     exit 2
 fi
 
+# === Settings, Parental Policy & Locale Resolution ===
+# Reads default search engine, viewport mode, enforced Child/Adult profile policy, Sailfish OS
+# locale variables, and hardware-tuned GPU/viewport parameters from gpu_profile.json.
 # Resolve configured default search engine home URL (Google is default) and default viewport mode (mobile)
 SEARCH_HOME_URL="https://www.google.com"
 eval "$(python3 - "$SETTINGS_JSON" "$UA_MODE" "$UA_EXPLICIT" << 'PY' 2>/dev/null || true
@@ -216,6 +231,25 @@ renderer_limit = 2 if ram_mb < 3500 else (3 if ram_mb < 6000 else 5)
 # V8 max-old-space-size is a ceiling (not pre-allocated); base on total RAM so heavy modern sites
 # never hit artificial 256 MB V8 OOM crashes when another app temporarily uses memory.
 js_heap = 512 if ram_mb < 3500 else (768 if ram_mb < 6000 else 1024)
+# Cap per-renderer raster threads so software compositing does not thrash big.LITTLE CPUs or RAM tiles
+raster_threads = 2 if (gpu == "software" or ram_mb < 6000) else 3
+disable_shm = False
+try:
+    if not os.access("/dev/shm", os.W_OK):
+        disable_shm = True
+    else:
+        st_shm = os.statvfs("/dev/shm")
+        shm_avail_mb = (st_shm.f_bavail * st_shm.f_frsize) // (1024 * 1024)
+        tmp_avail_mb = shm_avail_mb
+        try:
+            st_tmp = os.statvfs("/tmp")
+            tmp_avail_mb = (st_tmp.f_bavail * st_tmp.f_frsize) // (1024 * 1024)
+        except OSError:
+            pass
+        if shm_avail_mb < 256 and tmp_avail_mb > shm_avail_mb:
+            disable_shm = True
+except OSError:
+    disable_shm = True
 print(f"RESOLVED_GPU={shlex.quote(gpu)}")
 print(f"RESOLVED_SCALE={shlex.quote(scale)}")
 print(f"RESOLVED_UI_SCALE={ui_scale}")
@@ -224,9 +258,14 @@ print(f"RESOLVED_W={dip_w}")
 print(f"RESOLVED_H={dip_h}")
 print(f"RENDERER_LIMIT={renderer_limit}")
 print(f"JS_HEAP_MB={js_heap}")
+print(f"RASTER_THREADS={raster_threads}")
+print(f"DISABLE_DEV_SHM={'true' if disable_shm else 'false'}")
 PY
 )"
 
+# === DNS Sync & Opt-In Widevine DRM Preparation ===
+# Copies host DNS settings into the rootfs and prepares the read-only Widevine L3 bind mount
+# when DRM playback is explicitly enabled in settings.json.
 # Sync Sailfish OS DNS into rootfs before launch
 rm -f "${ROOTFS}/etc/resolv.conf" 2>/dev/null || true
 cp -L /etc/resolv.conf "${ROOTFS}/etc/resolv.conf" 2>/dev/null || true
@@ -276,6 +315,9 @@ else:
 PY
 )"
 
+# === Per-Profile Isolation & Chromium Process Tree Cleanup ===
+# Computes per-profile Wayland socket/PID paths and defines kill_chromium_tree() to cleanly
+# terminate all processes inside the unshared mount namespace.
 # Per-profile isolated Wayland socket & lifecycle management so WebApps (e.g. YouTube Music)
 # can run in parallel with Browser, while re-launching the SAME profile cleanly foregrounds it.
 SAFE_PROF="$(printf "%s" "$PROFILE_NAME" | tr -cd 'a-zA-Z0-9_-')"
@@ -399,6 +441,9 @@ for pid in collect_targets():
 PY
 }
 
+# === Loopback Bridge Port & MV3 Control Extension Staging ===
+# Derives a deterministic loopback port per profile and stages the control extension with
+# runtime config, invalidating stale service worker caches when extension assets change.
 # Compute deterministic loopback HTTP bridge port per profile (no --remote-debugging-port)
 eval "$(python3 - "$SAFE_PROF" << 'PY'
 import hashlib, sys
@@ -457,6 +502,9 @@ if sig != prev:
 PY
 fi
 
+# === Single-Instance Session Reuse & Stale Cleanup ===
+# Raises an already-running compositor window without disrupting active sessions, or cleans up
+# orphaned PIDs, lock files, and Wayland sockets before starting fresh.
 # If this profile is ALREADY alive, NEVER kill an active session (e.g. mid-login / 2FA screen)!
 # Reuse the running window: raise it, and only navigate if user explicitly opened a new URL in Browser mode.
 if [ -f "$PID_FILE" ]; then
@@ -508,6 +556,9 @@ fi
 rm -f "${USER_DATA_HOST}/SingletonLock" "${USER_DATA_HOST}/SingletonCookie" "${USER_DATA_HOST}/SingletonSocket" 2>/dev/null || true
 rm -f "${HOST_XDG_RT}/${SOCK_NAME}" "${HOST_XDG_RT}/${SOCK_NAME}.lock" 2>/dev/null || true
 
+# === Signal Cleanup, Control Bridge & Wayland Compositor Startup ===
+# Registers exit traps, launches techweb-control-bridge.py, and spawns the patched Qt 5.15
+# Wayland compositor while waiting for its socket to become ready.
 cleanup() {
     [ "$CLEANUP_DONE" = "1" ] && return 0
     CLEANUP_DONE=1
@@ -593,6 +644,7 @@ PY
             QML2_IMPORT_PATH="/opt/qt5/lib64/qt5/qml:/opt/qt5/lib/qt5/qml:/opt/qt5/qml" \
             QT_PLUGIN_PATH="/opt/qt5/lib64/qt5/plugins:/opt/qt5/lib/qt5/plugins:/opt/qt5/plugins" \
             QSG_RENDER_LOOP="basic" \
+            QT_LOGGING_RULES="*.debug=false" \
             QT_QPA_PLATFORM="wayland" \
             QT_WAYLAND_SHELL_INTEGRATION="wl-shell" \
             QT_WAYLAND_DISABLE_WINDOWDECORATION="1" \
@@ -625,6 +677,9 @@ PY
     done
 fi
 
+# === Isolated Chromium Execution & Automatic GPU Fallback ===
+# Syncs Chromium profile preferences, launches Chromium inside an unshared pivot_root/chroot
+# sandbox, and automatically steps down accelerated -> safe_gles -> software on early crashes.
 run_chromium_once() {
     mode="$1"
     if [ "$UA_MODE" = "mobile" ]; then
@@ -643,16 +698,16 @@ run_chromium_once() {
         "--lang=${RESOLVED_BCP47}" \
         "--accept-lang=${RESOLVED_ACCEPT_LANGS}" \
         "--enable-features=UseOzonePlatform,OverlayScrollbar,MediaSessionService,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading" \
-        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,OnDeviceModel,SitePerProcess,IsolateOrigins" \
-        "--process-per-site" \
+        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,OnDeviceModel,SitePerProcess,IsolateOrigins,AutofillServerCommunication" \
         "--disable-background-networking" \
         "--disable-component-update" \
         "--disable-domain-reliability" \
         "--disable-sync" \
         "--disk-cache-size=52428800" \
+        "--media-cache-size=33554432" \
         "--enable-viewport" \
         "--enable-smooth-scrolling" \
-        "--num-raster-threads=4" \
+        "--num-raster-threads=${RASTER_THREADS:-2}" \
         "--touch-events=enabled" \
         "--window-size=${RESOLVED_W},${RESOLVED_H}" \
         "--user-data-dir=/techweb-profile" \
@@ -667,7 +722,7 @@ run_chromium_once() {
         "--user-agent=${ua_str}" \
         "--class=harbour-tech-web"
 
-    if [ ! -w /dev/shm ]; then
+    if [ "${DISABLE_DEV_SHM:-false}" = "true" ] || [ ! -w /dev/shm ]; then
         set -- "$@" "--disable-dev-shm-usage"
     fi
 
@@ -753,6 +808,12 @@ try:
     if not isinstance(prof, dict):
         prof = {}
         data["profile"] = prof
+    if prof.get("exit_type") != "Normal":
+        prof["exit_type"] = "Normal"
+        changed = True
+    if prof.get("exited_cleanly") is not True:
+        prof["exited_cleanly"] = True
+        changed = True
     dcs = prof.get("default_content_setting_values")
     if not isinstance(dcs, dict):
         dcs = {}
@@ -858,6 +919,8 @@ PY
             exec /usr/bin/env -i \
                 HOME=/techweb-profile \
                 PATH=/usr/local/bin:/usr/bin:/bin \
+                FONTCONFIG_PATH=/etc/fonts \
+                FONTCONFIG_FILE=/etc/fonts/fonts.conf \
                 XDG_RUNTIME_DIR=/run/techweb-rt \
                 WAYLAND_DISPLAY="$SOCK" \
                 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/techweb-rt/dbus/user_bus_socket" \
@@ -870,6 +933,8 @@ PY
             exec chroot "$ROOTFS" /usr/bin/env -i \
                 HOME=/techweb-profile \
                 PATH=/usr/local/bin:/usr/bin:/bin \
+                FONTCONFIG_PATH=/etc/fonts \
+                FONTCONFIG_FILE=/etc/fonts/fonts.conf \
                 XDG_RUNTIME_DIR=/run/techweb-rt \
                 WAYLAND_DISPLAY="$SOCK" \
                 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/techweb-rt/dbus/user_bus_socket" \

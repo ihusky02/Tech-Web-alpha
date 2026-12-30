@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Persistent bookmarks and folders storage module for Tech-Web, supporting E2EE sync tombstones,
+# explicit user folders, and root-level standalone bookmarks.
 """bookmarks_store.py - Shared bookmarks & folders store for Tech-Web.
 
 Keeps 100% compatibility with bookmarks.json (including Google Drive E2EE sync
@@ -18,6 +20,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# === Constants & Default Seed Bookmarks ===
+# Declares URL/control-character regexes and initial bookmarks created on first launch.
 APP_NAME = "harbour-tech-web"
 _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -54,6 +58,8 @@ DEFAULT_BOOKMARKS: List[Dict[str, Any]] = [
 ]
 
 
+# === Storage Paths, Atomic JSON I/O & Sanitization ===
+# Resolves user data paths, performs atomic 0600 JSON writes, and cleans titles/URLs/folder lists.
 def _data_dir(base_dir: Optional[Path] = None) -> Path:
     if base_dir is not None:
         return Path(base_dir)
@@ -153,6 +159,8 @@ def _match_folder_name(folder_name: str, folders: List[Dict[str, Any]]) -> str:
     return ""
 
 
+# === Bookmarks Tree Query & CRUD Operations ===
+# Exposes tree retrieval, folder creation/deletion, and bookmark add/move/soft-delete APIs.
 def get_bookmarks_tree(
     base_dir: Optional[Path] = None,
     child_bookmarks: Optional[List[Dict[str, Any]]] = None,

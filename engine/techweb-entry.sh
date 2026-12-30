@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# techweb-entry.sh - Single-Window Sailfish OS entrypoint for Tech-Web
-#
-# On first launch (before profile setup is completed), opens the Silica UI so the user can choose
-# Adult or Child profile. Once configured, opens (or raises) the active profile directly.
+# Single-window Sailfish OS entrypoint for Tech-Web; opens the Silica onboarding/settings UI
+# when first-run setup or engine installation is required, otherwise launches the active profile.
 set -eu
 
+# === First-Run & Profile Inspection ===
+# Reads parental_policy.json and settings.json to determine active profile and onboarding status.
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 DATA_DIR="${HOME}/.local/share/harbour-tech-web"
 ROOTFS="${DATA_DIR}/engine/rootfs"
@@ -43,6 +43,8 @@ print(f"SEARCH_CONFIGURED={'true' if search_configured else 'false'}")
 PY
 )"
 
+# === Silica UI vs. Direct Engine Dispatch ===
+# Routes --settings/--updates or incomplete setups to sailfish-qml, otherwise execs techweb-launch.sh.
 NEED_FIRST_RUN="false"
 if [ "$SETUP_DONE" != "true" ]; then
     NEED_FIRST_RUN="true"

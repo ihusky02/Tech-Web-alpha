@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Single source of truth for Tech-Web's search engine catalog, localized descriptions,
+# settings.json persistence, and omnibox URL/search query normalization.
 """search_engines.py - Single source of truth for Tech-Web search engine choices.
 
 Provides the ordered catalog (Google listed first as default), settings.json
@@ -15,6 +17,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# === Search Engine Catalog ===
+# Defines supported engines (Google, DuckDuckGo, Startpage, Brave, Ecosia, Qwant, Bing) and localized copy.
 APP_NAME = "harbour-tech-web"
 DEFAULT_SEARCH_ENGINE_ID = "google"
 
@@ -130,6 +134,8 @@ _ENGINE_BY_ID: Dict[str, Dict[str, Any]] = {e["id"]: e for e in SEARCH_ENGINES}
 _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 
+# === Settings Persistence Helpers ===
+# Reads and atomically writes the active search engine choice in settings.json.
 def _data_dir(base_dir: Optional[Path] = None) -> Path:
     if base_dir is not None:
         return Path(base_dir)
@@ -167,6 +173,8 @@ def _write_settings(data: Dict[str, Any], base_dir: Optional[Path] = None) -> No
     os.replace(str(tmp), str(p))
 
 
+# === Search Engine Lookup & URL Normalization API ===
+# Resolves configured engines, builds query URLs, and classifies omnibox inputs as URLs vs. searches.
 def is_valid_engine_id(engine_id: Any) -> bool:
     return str(engine_id or "").strip().lower() in _ENGINE_BY_ID
 

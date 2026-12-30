@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Local loopback HTTP control bridge linking Tech-Web's Qt Wayland compositor, MV3 browser
+# extension, Sailfish Maliit keyboard, GeoClue/sensorfwd sensors, OTP handoff, and Parental Control.
 """techweb-control-bridge.py - Clean local HTTP bridge between Tech-Web QML compositor
 and the built-in Tech-Web MV3 control extension (zero --remote-debugging-port needed).
 
@@ -26,6 +28,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+# === Constants, OTP Handoff & Calendar Inbox Paths ===
+# Defines package IDs, SMS OTP validation limits, and Tech-Calendar draft handoff paths.
 # Immutable Tech Suite package identifier — DO NOT CHANGE across releases
 TECH_APP_ID = "tech.web.com.pl"
 
@@ -44,6 +48,9 @@ _GCAL_DT_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)
 _CAL_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
+# === Tech-Calendar Event Parsing & Dispatch ===
+# Converts Google Calendar URLs or detected webpage events into TechSuite v1 draft payloads
+# and dispatches them to Tech-Calendar via Session D-Bus or an atomic inbox file fallback.
 def _sailfish_session_env() -> Dict[str, str]:
     env = dict(os.environ)
     uid = os.getuid()
@@ -256,6 +263,9 @@ def dispatch_to_tech_calendar(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "transport": "inbox", "title": payload.get("title", "")}
 
 
+# === SMS OTP Handoff Validation ===
+# Reads and strictly validates one-time passcodes written by Tech-Message, rejecting symlinks,
+# foreign UIDs, expired TTLs, and non-numeric payloads.
 def _unlink_otp_safely(path: Optional[str] = None) -> None:
     targets = (path,) if path else OTP_HANDOFF_PATHS
     for p in targets:
@@ -330,6 +340,9 @@ def read_validated_otp() -> Optional[Dict[str, Any]]:
     return None
 
 
+# === Dynamic Bookmarks & Search Engine Loaders ===
+# Loads bookmarks_store.py and search_engines.py from runtime overrides or system installs
+# and normalizes omnibox URL/search input.
 _SEARCH_MOD: Any = None
 _BOOKMARKS_MOD: Any = None
 
@@ -396,6 +409,9 @@ def _normalize_url(raw: str) -> str:
     return "https://www.google.com/search?q=" + urllib.parse.quote_plus(s)
 
 
+# === Shared Bridge State, OTP Watcher & Update Checker ===
+# Maintains thread-safe UI snapshots, command queues, focus/IM/long-press/calendar events,
+# and background workers for OTP detection and GitHub release checks.
 class ControlState:
     def __init__(self, initial_url: str = "", initial_title: str = "Tech-Web") -> None:
         self.lock = threading.Lock()
@@ -543,7 +559,7 @@ class ControlState:
                         self._notify_ui_locked()
             except Exception:
                 pass
-            time.sleep(0.75)
+            time.sleep(1.0)
 
     def wait_ui_snapshot(self, since_ver: int, timeout: float = 25.0) -> Dict[str, Any]:
         with self.ui_cond:
@@ -699,6 +715,9 @@ class ControlState:
             return dict(self.focus)
 
 
+# === Renderer Power Management ===
+# Tracks Tech-Web renderer PIDs and safely resumes any paused renderers while leaving active
+# background throttling to Chromium's native IntensiveWakeUpThrottling.
 class RendererPowerManager:
     """Safely freezes/resumes ONLY Tech-Web web-page renderer processes while minimized.
 
@@ -791,16 +810,18 @@ class RendererPowerManager:
         # handled safely by Chromium's native IntensiveWakeUpThrottling instead.
         return {"ok": True, "frozenCount": 0, "skipped": "native_throttling"}
 
-    def wake_renderers(self) -> Dict[str, Any]:
+    def wake_renderers(self, force_scan: bool = False) -> Dict[str, Any]:
         with self._lock:
+            if not self._frozen_pids and not force_scan:
+                return {"ok": True, "resumedCount": 0}
             resumed = 0
             targets = set(self._frozen_pids)
-            # Also scan live Tech-Web renderers in case any stopped PID wasn't tracked
-            try:
-                _tree, live_renderers = self._collect_techweb_tree()
-                targets.update(live_renderers)
-            except Exception:
-                pass
+            if force_scan:
+                try:
+                    _tree, live_renderers = self._collect_techweb_tree()
+                    targets.update(live_renderers)
+                except Exception:
+                    pass
             for pid in targets:
                 try:
                     os.kill(pid, signal.SIGCONT)
@@ -811,6 +832,9 @@ class RendererPowerManager:
             return {"ok": True, "resumedCount": resumed}
 
 
+# === Sailfish Sensors, Parental Control & Maliit Integration ===
+# Dynamically loads sensor, parental-control, and Maliit keyboard modules, plus helpers for
+# opening TechApps Settings and scheduling profile relaunches.
 def _load_sailfish_sensors():
     try:
         mod_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "techweb-sailfish-sensors.py")
@@ -962,6 +986,9 @@ def _load_maliit_im(ctrl: ControlState, power: RendererPowerManager):
         return None
 
 
+# === Loopback HTTP API Handler & Server Entrypoint ===
+# Serves GET/POST endpoints on 127.0.0.1 for compositor long-polling, extension polling,
+# navigation, tabs, bookmarks, OTP, calendar drafts, sensors, Maliit IM, and parental PIN checks.
 def make_handler(ctrl: ControlState, power: RendererPowerManager, sensors: Any = None, parental: Any = None, maliit: Any = None):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -1387,6 +1414,7 @@ def main() -> None:
     init_title = sys.argv[3] if len(sys.argv) > 3 else "Tech-Web"
     ctrl = ControlState(init_url, init_title)
     power = RendererPowerManager()
+    power.wake_renderers(force_scan=True)
     sensors = _load_sailfish_sensors()
     parental = _load_parental_core()
     maliit = _load_maliit_im(ctrl, power)

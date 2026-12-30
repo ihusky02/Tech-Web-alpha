@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# install-techapps-hub.sh - Idempotent, version-safe installer for the unified
-# Sailfish OS Settings -> System -> TechApps hub and per-app drop-in plugins.
+# Idempotent, version-safe installer for the shared Sailfish OS Settings -> TechApps hub
+# and per-app drop-in plugin files in /usr/share/techapps-settings/apps.d/.
 #
 # Usage (as root):
 #   sh install-techapps-hub.sh /path/to/techapps-settings
 set -eu
 
+# === Target Directories & Root Check ===
+# Resolves source/destination paths and verifies root privileges before writing system files.
 HUB_SRC="${1:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
 DEST_DIR="/usr/share/techapps-settings"
 APPS_D="${DEST_DIR}/apps.d"
@@ -20,6 +22,9 @@ fi
 
 mkdir -p "${DEST_DIR}/icons" "${APPS_D}" "${ENTRIES_DIR}"
 
+# === Semantic Version Guard & Hub Installation ===
+# Compares bundled vs. installed HUB_VERSION so older app packages never downgrade a newer hub,
+# then copies shared QML/Python assets and monochrome Silica theme icons across all zoom levels.
 # Compare semantic versions (returns 0 if $1 >= $2, else 1)
 ver_ge() {
     python3 - "$1" "$2" << 'PY'
@@ -81,6 +86,8 @@ else
     echo "Keeping newer installed TechApps Settings Hub (v${DST_VER} > bundled v${SRC_VER})."
 fi
 
+# === App Plugin Registration & Permissions ===
+# Copies this application's drop-in manifest, QML page, and helper into apps.d/ and normalizes modes.
 # Register THIS app's drop-in plugin into /usr/share/techapps-settings/apps.d/
 if [ -d "${HUB_SRC}/plugin" ]; then
     echo "Registering app plugin into ${APPS_D}..."

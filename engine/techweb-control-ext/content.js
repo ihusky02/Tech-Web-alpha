@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Tech-Web MV3 Shell Bridge - Event-driven input focus & keyboard text helper */
+// Content script injected into pages by Tech-Web's control extension.
+// Handles Maliit focus/text/OTP input, two-finger swipe navigation, ad-close reliability,
+// Sailfish sensor relay, calendar event detection, long-press actions, and TikTok web helpers.
 (function () {
   if (window.__techWebContentLoaded) return;
   window.__techWebContentLoaded = true;
 
+  // === Editable Field Focus Tracking & Keepalive Port ===
+  // Tracks focused inputs (including shadow DOM), reports state to the service worker, and keeps the SW alive.
   const NON_TEXT_TYPES = {
     button: 1, submit: 1, reset: 1, checkbox: 1, radio: 1,
     file: 1, hidden: 1, image: 1, range: 1, color: 1
@@ -52,22 +56,73 @@
     }
   }
 
-  window.addEventListener("focusin", () => setTimeout(reportFocus, 20), true);
-  window.addEventListener("focusout", () => setTimeout(reportFocus, 60), true);
-  window.addEventListener("click", () => setTimeout(reportFocus, 60), true);
-  window.addEventListener("touchend", () => setTimeout(reportFocus, 80), true);
+  let focusTimer = null;
+  function scheduleReportFocus(delayMs) {
+    if (focusTimer !== null) clearTimeout(focusTimer);
+    focusTimer = setTimeout(() => {
+      focusTimer = null;
+      reportFocus();
+    }, delayMs);
+  }
 
-  // Keep MV3 service worker responsive while a tab is open (re-establishes on SW restart)
-  (function keepAlivePort() {
+  window.addEventListener("focusin", () => scheduleReportFocus(20), { capture: true, passive: true });
+  window.addEventListener("focusout", () => scheduleReportFocus(60), { capture: true, passive: true });
+  window.addEventListener("click", () => scheduleReportFocus(60), { capture: true, passive: true });
+  window.addEventListener("touchend", () => scheduleReportFocus(80), { capture: true, passive: true });
+
+  // Keep MV3 service worker responsive while a visible top-level tab is open,
+  // while disconnecting cleanly on pagehide so Chromium BFCache stays enabled.
+  (function initKeepAlivePort() {
     if (window !== window.top) return;
-    try {
-      const p = chrome.runtime.connect({ name: "techweb-keepalive" });
-      p.onDisconnect.addListener(() => setTimeout(keepAlivePort, 1500));
-    } catch (e) {
-      setTimeout(keepAlivePort, 3000);
+    let port = null;
+    let reconnectTimer = null;
+
+    function clearReconnect() {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
     }
+
+    function disconnectPort() {
+      clearReconnect();
+      if (port) {
+        try { port.disconnect(); } catch (e) {}
+        port = null;
+      }
+    }
+
+    function connectPort() {
+      clearReconnect();
+      if (port || document.hidden) return;
+      try {
+        const p = chrome.runtime.connect({ name: "techweb-keepalive" });
+        port = p;
+        p.onDisconnect.addListener(() => {
+          if (port === p) port = null;
+          if (!document.hidden) {
+            clearReconnect();
+            reconnectTimer = setTimeout(connectPort, 2000);
+          }
+        });
+      } catch (e) {
+        if (!document.hidden) {
+          reconnectTimer = setTimeout(connectPort, 4000);
+        }
+      }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) disconnectPort();
+      else connectPort();
+    });
+    window.addEventListener("pagehide", disconnectPort);
+    window.addEventListener("pageshow", () => connectPort());
+    connectPort();
   })();
 
+  // === Synthetic Text Insertion, Submit, Backspace & OTP Autofill ===
+  // Applies Maliit keyboard edits, form submission fallbacks, Tab navigation, and 4-8 digit SMS OTP fills.
   function setNativeValue(el, val) {
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, "value");
@@ -362,6 +417,8 @@
     }
   }
 
+  // === Background Command Message Listener ===
+  // Handles calendar page capture, OTP autofill, text/key/blur actions forwarded from the service worker.
   chrome.runtime.onMessage.addListener((cmd, _sender, sendResponse) => {
     if (!cmd || !cmd.action) return;
     if (cmd.action === "capture_calendar") {
@@ -402,6 +459,8 @@
     }
   });
 
+  // === Two-Finger Navigation Gestures & Reddit Modal Unblocker ===
+  // Recognizes parallel two-finger horizontal swipes for back/forward and dismisses Reddit app-install overlays.
   // Passive two-finger parallel horizontal swipe anywhere on page -> Back / Forward
   // Distinguishes parallel swipe from pinch-to-zoom and never interferes with 1-finger scrolling.
   if (window === window.top) {
@@ -503,66 +562,346 @@
     }, { capture: true, passive: true });
 
     // Unblock aggressive Reddit "Get the Reddit app to keep exploring" modal overlays
-    // (including nested Shadow DOM bottom sheets and scroll locks)
+    // using targeted selectors, Top-Layer <dialog> closing, Shadow DOM text checks,
+    // debounced observation, and instant tap-on-backdrop dismissal (zero full-DOM walks).
     if (location.hostname === "reddit.com" || location.hostname.endsWith(".reddit.com")) {
-      const unblockReddit = () => {
+      const REDDIT_XPROMO_SELECTOR = [
+        "xpromo-app-selector",
+        "xpromo-new-app-selector",
+        "xpromo-bottom-sheet",
+        "#xpromo-bottom-sheet",
+        "xpromo-blocking-modal",
+        "xpromo-nsfw-blocking-modal-desktop",
+        "xpromo-nsfw-blocking-container",
+        "shreddit-upsell-dialog",
+        "[id^='app-upsell-blocking-bottom-sheet']",
+        ".configured-xpromo-bottom-sheet",
+        ".configured-xpromo",
+        ".XPromoPopup",
+        ".XPromoPopupRpl",
+        ".XPromoBlockingModal",
+        "shreddit-async-loader[bundlename*='xpromo']",
+        "shreddit-async-loader[bundlename*='app_selector']",
+        "shreddit-async-loader[bundlename*='blocking_modal']",
+        "shreddit-async-loader[bundlename*='upsell']",
+        "shreddit-async-loader[bundlename*='bottom_sheet']",
+        "rpl-bottom-sheet",
+        ".rpl-bottom-sheet",
+        "faceplate-bottom-sheet",
+        "rpl-modal-card",
+        "rpl-dialog",
+        "dialog[open]",
+        "[role='dialog']",
+        "[aria-modal='true']"
+      ].join(",");
+      const XPROMO_TEXT_RE = /(get the reddit app|get the app|reddit app|open in app|use the app|better in the app|continue in browser|otw[oó]rz w? ?aplikacj[eęi]|pobierz aplikacj[eę]|keep exploring|see this post in|see reddit in)/i;
+      const XPROMO_EXPLICIT_RE = /(xpromo|app[-_]?upsell|upsell[-_]?dialog|app[-_]?selector)/i;
+      const SCROLL_LOCK_CLASSES = ["scroll-disabled", "overflow-hidden", "scroll-is-blocked", "rpl-scroll-lock"];
+      let redditObserver = null;
+      let redditTimer = null;
+      let redditRunning = false;
+      let lastRedditRunAt = 0;
+
+      const collectShallowText = (el, depth) => {
+        if (!el || depth > 2) return "";
+        let out = "";
         try {
-          const walk = (root, depth) => {
-            if (!root || depth > 5) return;
-            const els = root.querySelectorAll ? root.querySelectorAll("*") : [];
-            for (let i = 0; i < els.length; i++) {
-              const el = els[i];
-              const tag = (el.tagName || "").toLowerCase();
-              if (
-                tag.includes("xpromo") ||
-                tag === "rpl-modal-card" ||
-                (tag === "faceplate-bottom-sheet" && el.hasAttribute("open"))
-              ) {
-                const txt = (el.textContent || "").toLowerCase();
-                if (
-                  tag.includes("xpromo") ||
-                  txt.includes("get the reddit app") ||
-                  txt.includes("open in app") ||
-                  txt.includes("otwórz aplikację") ||
-                  txt.includes("pobierz aplikację") ||
-                  txt.includes("keep exploring")
-                ) {
-                  // Prefer clicking Continue/Close if present, otherwise hide overlay cleanly
-                  const btns = (el.shadowRoot || el).querySelectorAll("button, a");
-                  for (let j = 0; j < btns.length; j++) {
-                    const bt = (btns[j].textContent || "").trim().toLowerCase();
-                    if (bt.includes("continue") || bt.includes("kontynuuj") || bt === "not now" || bt === "close") {
-                      try { btns[j].click(); } catch (e) {}
-                    }
-                  }
-                  el.style.setProperty("display", "none", "important");
-                  el.style.setProperty("pointer-events", "none", "important");
-                  if (el.hasAttribute("open")) el.removeAttribute("open");
-                }
+          if (el.textContent) out += " " + el.textContent.slice(0, 600);
+          if (el.shadowRoot) {
+            if (el.shadowRoot.textContent) out += " " + el.shadowRoot.textContent.slice(0, 600);
+            const nested = el.shadowRoot.querySelectorAll("rpl-modal-card, rpl-bottom-sheet, faceplate-bottom-sheet, dialog, [role='dialog'], a[href]");
+            for (let i = 0; i < nested.length && i < 8; i++) {
+              const n = nested[i];
+              if (n.tagName === "A" && /play\.google\.com\/store\/apps\/details\?.*com\.reddit|reddit\.app\.link/i.test(String(n.href || ""))) {
+                return out + " get the reddit app";
               }
-              if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+              if (n.shadowRoot) out += collectShallowText(n, depth + 1);
             }
-          };
-          walk(document, 0);
-          if (document.documentElement) {
-            document.documentElement.style.overflow = "auto";
-            document.documentElement.style.position = "static";
           }
-          if (document.body) {
-            document.body.style.overflow = "auto";
-            document.body.style.position = "static";
-            document.body.classList.remove("scroll-disabled", "overflow-hidden");
+          if (el.querySelector && el.querySelector("a[href*='play.google.com/store/apps/details?id=com.reddit'], a[href*='reddit.app.link']")) {
+            out += " get the reddit app";
+          }
+        } catch (e) {}
+        return out.slice(0, 1200);
+      };
+
+      const isExplicitXpromoEl = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = (el.tagName || "").toLowerCase();
+        const id = String(el.id || "");
+        const cls = typeof el.className === "string" ? el.className : (el.getAttribute("class") || "");
+        const bundle = String(el.getAttribute("bundlename") || "");
+        return XPROMO_EXPLICIT_RE.test(tag + " " + id + " " + cls + " " + bundle);
+      };
+
+      const isRedditAppNagEl = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (isExplicitXpromoEl(el)) return true;
+        return XPROMO_TEXT_RE.test(collectShallowText(el, 0));
+      };
+
+      const unlockScrollIfLocked = (el) => {
+        if (!el || !el.style) return;
+        const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (el.style.overflow === "hidden" || el.style.overflowY === "hidden" || (cs && cs.overflowY === "hidden")) {
+          el.style.setProperty("overflow-y", "auto", "important");
+        }
+        if (el.style.position === "fixed" || (cs && cs.position === "fixed")) {
+          el.style.setProperty("position", "static", "important");
+        }
+        if (el.style.pointerEvents === "none" || (cs && cs.pointerEvents === "none")) {
+          el.style.setProperty("pointer-events", "auto", "important");
+        }
+        if (el.hasAttribute && el.hasAttribute("inert")) {
+          el.removeAttribute("inert");
+        }
+      };
+
+      const unlockRedditPage = () => {
+        const targets = [document.documentElement, document.body, document.querySelector("shreddit-app"), document.querySelector("main")];
+        for (let i = 0; i < targets.length; i++) {
+          const t = targets[i];
+          if (!t) continue;
+          if (t.classList) {
+            for (let k = 0; k < SCROLL_LOCK_CLASSES.length; k++) {
+              t.classList.remove(SCROLL_LOCK_CLASSES[k]);
+            }
+          }
+          unlockScrollIfLocked(t);
+        }
+      };
+
+      const closeTopLayerDialogsIn = (root, depth) => {
+        if (!root || depth > 2) return;
+        try {
+          if (root.tagName === "DIALOG" && typeof root.close === "function") {
+            try { root.close(); } catch (e) {}
+            if (root.hasAttribute("open")) root.removeAttribute("open");
+          }
+          const scope = root.shadowRoot || root;
+          if (scope && scope.querySelectorAll) {
+            const dlgs = scope.querySelectorAll("dialog[open], faceplate-bottom-sheet[open], rpl-bottom-sheet[open], rpl-dialog[open]");
+            for (let i = 0; i < dlgs.length && i < 8; i++) {
+              const d = dlgs[i];
+              if (typeof d.close === "function") {
+                try { d.close(); } catch (e) {}
+              }
+              if (d.hasAttribute && d.hasAttribute("open")) d.removeAttribute("open");
+              if (d.style) {
+                d.style.setProperty("display", "none", "important");
+                d.style.setProperty("pointer-events", "none", "important");
+              }
+              if (d.shadowRoot) closeTopLayerDialogsIn(d, depth + 1);
+            }
           }
         } catch (e) {}
       };
+
+      const dismissOverlayEl = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        const explicit = isExplicitXpromoEl(el);
+        try {
+          const scopes = el.shadowRoot ? [el.shadowRoot, el] : [el];
+          for (let s = 0; s < scopes.length; s++) {
+            const btns = scopes[s].querySelectorAll("button, a");
+            for (let j = 0; j < btns.length && j < 14; j++) {
+              const bt = (btns[j].textContent || "").trim().toLowerCase();
+              const aria = String(btns[j].getAttribute("aria-label") || "").trim().toLowerCase();
+              if (
+                bt.includes("continue") || bt.includes("kontynuuj") ||
+                bt === "not now" || bt === "close" || bt === "zamknij" ||
+                aria === "close" || aria === "zamknij"
+              ) {
+                try { btns[j].click(); } catch (e) {}
+                break;
+              }
+            }
+          }
+        } catch (e) {}
+        closeTopLayerDialogsIn(el, 0);
+        if (typeof el.close === "function") {
+          try { el.close(); } catch (e) {}
+        }
+        if (el.hasAttribute && el.hasAttribute("open")) el.removeAttribute("open");
+        if (el.dataset) el.dataset.twXpromoDismissed = "1";
+        if (el.style) {
+          el.style.setProperty("display", "none", "important");
+          el.style.setProperty("visibility", "hidden", "important");
+          el.style.setProperty("pointer-events", "none", "important");
+        }
+        if (explicit && el.parentNode) {
+          try { el.remove(); } catch (e) {}
+        }
+        return true;
+      };
+
+      const dismissXpromoInRoot = (root, depth) => {
+        if (!root || !root.querySelectorAll || depth > 2) return false;
+        let hidAny = false;
+        const nodes = root.querySelectorAll(REDDIT_XPROMO_SELECTOR);
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i];
+          if (!el) continue;
+          const alreadyDone = el.dataset && el.dataset.twXpromoDismissed === "1" && !el.hasAttribute("open") && el.style && el.style.display === "none";
+          if (alreadyDone) continue;
+          if (!isRedditAppNagEl(el)) {
+            if (el.shadowRoot && dismissXpromoInRoot(el.shadowRoot, depth + 1)) {
+              hidAny = true;
+            }
+            continue;
+          }
+          dismissOverlayEl(el);
+          hidAny = true;
+        }
+        return hidAny;
+      };
+
+      const hasRedditScrollLock = () => {
+        const roots = [document.documentElement, document.body];
+        for (let i = 0; i < roots.length; i++) {
+          const r = roots[i];
+          if (!r) continue;
+          if (r.classList) {
+            for (let k = 0; k < SCROLL_LOCK_CLASSES.length; k++) {
+              if (r.classList.contains(SCROLL_LOCK_CLASSES[k])) return true;
+            }
+          }
+          if (r.style && (r.style.overflow === "hidden" || r.style.pointerEvents === "none")) return true;
+        }
+        return false;
+      };
+
+      const dismissAllRedditXpromo = () => {
+        let hidAny = dismissXpromoInRoot(document, 0);
+        const hosts = document.querySelectorAll("shreddit-app, shreddit-experience-tree");
+        for (let i = 0; i < hosts.length && i < 4; i++) {
+          if (hosts[i] && hosts[i].shadowRoot && dismissXpromoInRoot(hosts[i].shadowRoot, 1)) {
+            hidAny = true;
+          }
+        }
+        return hidAny;
+      };
+
+      const unblockReddit = () => {
+        if (redditRunning || document.hidden) return;
+        redditRunning = true;
+        lastRedditRunAt = Date.now();
+        try {
+          const hidAny = dismissAllRedditXpromo();
+          if (hidAny || hasRedditScrollLock()) {
+            unlockRedditPage();
+          }
+          if (redditObserver) redditObserver.takeRecords();
+        } catch (e) {
+        } finally {
+          redditRunning = false;
+        }
+      };
+
+      // Direct tap-to-dismiss on the empty backdrop above a Reddit app-nag sheet/modal:
+      // uses composedPath() to pierce Shadow DOM natively with zero full-DOM walks.
+      const handleRedditBackdropTap = (ev) => {
+        try {
+          const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+          if (!path.length) return;
+          const topEl = path[0];
+          const topTag = topEl && topEl.tagName ? topEl.tagName.toUpperCase() : "";
+          const topCls = (topEl && typeof topEl.className === "string") ? topEl.className : (topEl && topEl.getAttribute ? (topEl.getAttribute("class") || "") : "");
+          const topPart = (topEl && topEl.getAttribute) ? (topEl.getAttribute("part") || "") : "";
+          const tappedBackdropLike =
+            topTag === "DIALOG" ||
+            /(backdrop|scrim|overlay|inset-0|modal[-_]?bg|sheet[-_]?bg|dimmer)/i.test(topCls + " " + topPart);
+
+          for (let i = 0; i < path.length; i++) {
+            const node = path[i];
+            if (!node || node.nodeType !== 1) continue;
+            const tag = (node.tagName || "").toLowerCase();
+            const isModalHost =
+              isExplicitXpromoEl(node) ||
+              tag === "dialog" ||
+              tag === "rpl-bottom-sheet" ||
+              tag === "faceplate-bottom-sheet" ||
+              tag === "rpl-modal-card" ||
+              tag === "rpl-dialog" ||
+              (node.getAttribute && (node.getAttribute("role") === "dialog" || node.getAttribute("aria-modal") === "true"));
+
+            if (isModalHost && isRedditAppNagEl(node)) {
+              // If user tapped backdrop or non-interactive empty space on an app-nag overlay, close it immediately
+              const interactive = topEl && topEl.closest ? topEl.closest("a, button, input, textarea, select") : null;
+              if (tappedBackdropLike || !interactive) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                dismissOverlayEl(node);
+                unlockRedditPage();
+                return;
+              }
+            }
+          }
+
+          // Fallback: if user tapped a dark full-screen scrim/backdrop above an app-nag sheet
+          // rendered as a sibling node, dismiss both the open app-nag sheet and the backdrop.
+          const isInteractiveLeaf = topTag === "A" || topTag === "BUTTON" || topTag === "INPUT" || topTag === "TEXTAREA";
+          if (!isInteractiveLeaf && (tappedBackdropLike || (topEl && topEl.nodeType === 1 && topEl !== document.body && topEl !== document.documentElement))) {
+            const cs = (topEl && topEl.nodeType === 1 && window.getComputedStyle) ? window.getComputedStyle(topEl) : null;
+            const isFixedOverlay = !!(cs && (cs.position === "fixed" || (cs.position === "absolute" && parseInt(cs.zIndex || "0", 10) >= 10)));
+            if (tappedBackdropLike || isFixedOverlay) {
+              if (dismissAllRedditXpromo()) {
+                if (tappedBackdropLike && topEl && topEl.style) {
+                  topEl.style.setProperty("display", "none", "important");
+                  topEl.style.setProperty("pointer-events", "none", "important");
+                }
+                unlockRedditPage();
+                ev.preventDefault();
+                ev.stopPropagation();
+              }
+            }
+          }
+        } catch (e) {}
+      };
+      window.addEventListener("click", handleRedditBackdropTap, true);
+
+      const scheduleRedditUnblock = (delayMs) => {
+        if (redditTimer !== null || document.hidden) return;
+        const sinceLast = Date.now() - lastRedditRunAt;
+        const wait = Math.max(delayMs, Math.max(0, 500 - sinceLast));
+        redditTimer = setTimeout(() => {
+          redditTimer = null;
+          unblockReddit();
+        }, wait);
+      };
+
       const startRedditGuard = () => {
         unblockReddit();
-        setTimeout(unblockReddit, 500);
-        setTimeout(unblockReddit, 1500);
+        setTimeout(unblockReddit, 600);
+        setTimeout(unblockReddit, 1600);
         setTimeout(unblockReddit, 3200);
-        if (document.body) {
-          const mo = new MutationObserver(() => unblockReddit());
-          mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "style", "class"] });
+        if (document.body && !redditObserver) {
+          redditObserver = new MutationObserver((records) => {
+            if (redditRunning || redditTimer !== null || document.hidden) return;
+            for (let i = 0; i < records.length && i < 16; i++) {
+              const added = records[i].addedNodes;
+              if (added && added.length > 0) {
+                for (let j = 0; j < added.length && j < 8; j++) {
+                  if (added[j] && added[j].nodeType === 1) {
+                    scheduleRedditUnblock(350);
+                    return;
+                  }
+                }
+              }
+            }
+          });
+          redditObserver.observe(document.body, { childList: true, subtree: true });
+          window.addEventListener("pagehide", () => {
+            if (redditTimer !== null) {
+              clearTimeout(redditTimer);
+              redditTimer = null;
+            }
+            if (redditObserver) {
+              redditObserver.disconnect();
+              redditObserver = null;
+            }
+            window.removeEventListener("click", handleRedditBackdropTap, true);
+          }, { once: true });
         }
       };
       if (document.readyState === "loading") {
@@ -573,6 +912,8 @@
     }
   }
 
+  // === Ad Close Button Reliability Handler ===
+  // Intercepts close taps on ad containers and cross-origin ad iframes so they collapse cleanly without redirect hijacks.
   // Reliable Ad Close ("✕" / "Zamknij") handler across both top-level DOM and cross-origin ad iframes.
   // Ensures tapping an ad's close button genuinely closes the ad container instead of failing or
   // hijacking the tap into an advertiser redirect, without affecting regular site dialogs.
@@ -602,12 +943,19 @@
       for (let i = 0; i < 4 && el && el.nodeType === 1; i++) {
         const tag = (el.tagName || "").toUpperCase();
         if (tag === "HTML" || tag === "BODY") break;
-        const txt = (el.textContent || "").trim();
         const meta = getElMeta(el);
-        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-        const smallEnough = !rect || (rect.width <= 160 && rect.height <= 90);
-        if (smallEnough && ((txt.length > 0 && txt.length <= 22 && CLOSE_TEXT_RE.test(txt)) || CLOSE_ATTR_RE.test(meta))) {
-          return el;
+        let candidate = CLOSE_ATTR_RE.test(meta);
+        if (!candidate && el.childElementCount <= 3) {
+          const txt = (el.textContent || "").trim();
+          if (txt.length > 0 && txt.length <= 22 && CLOSE_TEXT_RE.test(txt)) {
+            candidate = true;
+          }
+        }
+        if (candidate) {
+          const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          if (!rect || (rect.width <= 160 && rect.height <= 90)) {
+            return el;
+          }
         }
         el = el.parentElement;
       }
@@ -664,11 +1012,18 @@
       box.style.setProperty("max-height", "0px", "important");
       box.style.setProperty("pointer-events", "none", "important");
       try {
-        if (document.documentElement) document.documentElement.style.overflow = "auto";
-        if (document.body) {
-          document.body.style.overflow = "auto";
-          document.body.style.position = "static";
-        }
+        const unlock = (node) => {
+          if (!node || !node.style) return;
+          const cs = window.getComputedStyle ? window.getComputedStyle(node) : null;
+          if (node.style.overflow === "hidden" || (cs && cs.overflowY === "hidden")) {
+            node.style.overflow = "auto";
+          }
+          if (node.style.position === "fixed" || (cs && cs.position === "fixed")) {
+            node.style.position = "static";
+          }
+        };
+        unlock(document.documentElement);
+        unlock(document.body);
       } catch (e) {}
     }
 
@@ -718,10 +1073,12 @@
       collapseAdElement(adBox);
     }
 
+    // Capture click only (avoid non-passive touchend on document so compositor-thread scrolling stays 60fps).
     document.addEventListener("click", handleAdCloseEvent, true);
-    document.addEventListener("touchend", handleAdCloseEvent, { capture: true, passive: false });
   })();
 
+  // === Sailfish OS Sensor PostMessage Relay ===
+  // Relays location/motion requests from MAIN-world page-sensors.js after verifying secure context and permissions.
   // Isolated-world relay for Sailfish OS Geolocation & Motion/Orientation sensors
   // (Uses window.postMessage for cross-world structured clone and independently verifies Permissions API)
   (function initSailfishSensorRelay() {
@@ -773,6 +1130,8 @@
     });
   })();
 
+  // === Tech-Calendar Event Detection ===
+  // Scans top-level pages for schema.org JSON-LD events, Google Calendar links, and .ics links for 1-tap handoff.
   // Tech-Calendar Event Detector (top-level page only):
   // Scans schema.org JSON-LD Events & Google Calendar / .ics links for 1-tap handoff to Tech-Calendar.
   if (window === window.top) {
@@ -918,7 +1277,17 @@
 
       function scheduleScan(delayMs) {
         if (scanTimer) clearTimeout(scanTimer);
-        scanTimer = setTimeout(reportCalendarDetection, delayMs);
+        scanTimer = setTimeout(() => {
+          scanTimer = null;
+          if (document.hidden) return;
+          if (typeof window.requestIdleCallback === "function") {
+            window.requestIdleCallback(() => {
+              if (!document.hidden) reportCalendarDetection();
+            }, { timeout: 2500 });
+          } else {
+            reportCalendarDetection();
+          }
+        }, delayMs);
       }
 
       if (document.readyState === "loading") {
@@ -931,6 +1300,8 @@
     })();
   }
 
+  // === Long-Press Page/Link Actions & TikTok Web Guard ===
+  // Triggers native page-action sheets on 520ms touch holds and intercepts TikTok mobile app-store link traps.
   // Long-press on webpage or link -> trigger native Tech-Web Page Actions (Copy / Add to Bookmarks)
   try {
     if (window === window.top) {

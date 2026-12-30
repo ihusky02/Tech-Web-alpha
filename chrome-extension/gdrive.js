@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// gdrive.js - Google Drive v3 appDataFolder encrypted blob read/write
+// Google Drive v3 appDataFolder transport for the Tech-Web Chrome companion extension.
+// Handles Chrome identity OAuth tokens and encrypted sync envelope lookup, download, and upload.
 
+// === OAuth Token & Remote File Discovery ===
+// Acquires Google access tokens via chrome.identity and locates techweb-sync-v1.enc in appDataFolder.
 const SYNC_FILENAME = "techweb-sync-v1.enc";
 
 export function getGoogleToken(interactive = true) {
@@ -26,6 +29,8 @@ async function findSyncFileId(token) {
   return data.files && data.files.length > 0 ? data.files[0].id : "";
 }
 
+// === Encrypted Envelope Download & Multipart Upload ===
+// Fetches the stored JSON ciphertext or creates/patches the file in Google Drive's appDataFolder.
 export async function downloadRemoteEnvelope(token) {
   const fileId = await findSyncFileId(token);
   if (!fileId) return { fileId: "", envelope: null };

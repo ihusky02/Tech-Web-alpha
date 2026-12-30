@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// techweb-compositor.qml - Touch-first Qt 5.15 Wayland XdgShell mobile browser host for Sailfish OS
+// Touch-first Qt 5.15 Wayland XdgShell compositor hosting Tech-Web's Chromium browser shell,
+// thumb navigation bar, action drawer, bookmarks manager, Guardian PIN keypad, and Maliit IM integration.
 import QtQuick 2.12
 import QtQuick.Window 2.12
 import QtWayland.Compositor 1.3
@@ -7,6 +8,8 @@ import QtWayland.Compositor 1.3
 WaylandCompositor {
     id: compositor
 
+    // === Compositor Configuration & Shared UI State ===
+    // Holds runtime parameters injected by techweb-launch.sh, localization helper, and reactive UI flags.
     // Immutable Tech Suite package identifier — DO NOT CHANGE across releases
     readonly property string techAppId: "tech.web.com.pl"
     socketName: "wayland-techweb"
@@ -109,6 +112,8 @@ WaylandCompositor {
     property bool updateBannerDismissed: false
     property string gesturePreview: ""
 
+    // === Bridge HTTP Client, Event Long-Poll & Maliit Input Sync ===
+    // Communicates with techweb-control-bridge.py, applies long-polled snapshots, and routes Maliit IM events.
     function displayHost(u) {
         if (!u) return currentTitle || "Tech-Web"
         var m = u.match(/^[a-zA-Z]+:\/\/([^\/?#]+)/)
@@ -357,6 +362,8 @@ WaylandCompositor {
         }
     }
 
+    // === Bookmarks Manager, Page Actions & Navigation Helpers ===
+    // Implements clipboard copy, long-press action menu, bookmark/folder CRUD, and URL navigation.
     function showQuickToast(msg) {
         compositor.quickToastText = String(msg || "")
         quickToastTimer.restart()
@@ -593,6 +600,8 @@ WaylandCompositor {
         }
     }
 
+    // === Guardian PIN Flow, OTP/Calendar Actions & Surface Sizing ===
+    // Handles Child->Adult PIN verification, OTP autofill, Tech-Calendar handoff, and scaled fullscreen sizing.
     function openGuardianPinModal() {
         drawerOpen = false
         addressSheetOpen = false
@@ -783,6 +792,8 @@ WaylandCompositor {
         onTriggered: compositor.loadBookmarks()
     }
 
+    // === Wayland Output & Browser Host Window ===
+    // Hosts the scaled Chromium viewport, interactive overlays, gesture bottom bar, and fallback keyboard.
     WaylandOutput {
         id: output
         compositor: compositor
@@ -842,6 +853,8 @@ WaylandCompositor {
                 onTriggered: compositor.syncToplevelSize()
             }
 
+            // === Web Viewport, Popup Layer & Startup Splash ===
+            // Scales Chromium's logical Wayland surface 1:1 to hostWin and displays a splash until first paint.
             // 1. Web content viewport — sized to the Wayland surface's exact logical DIPs and
             // scaled via QQuickItem transform so Qt Quick maps raw wl_touch coordinates 1:1 even
             // when Chromium clamps window width (e.g. 500 DIPs in --kiosk) or during resizes.
@@ -939,6 +952,8 @@ WaylandCompositor {
                 onTriggered: compositor.quickToastText = ""
             }
 
+            // === Overlay Scrim & Guardian PIN Keypad Modal ===
+            // Dims background content behind open sheets and renders the 6-digit PIN modal for Child->Adult switching.
             // 2. Dim scrim when drawer, bookmarks, page actions, address sheet or Guardian PIN modal is open
             Rectangle {
                 anchors.fill: parent
@@ -1088,6 +1103,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Thumb-First Bottom Action Drawer ===
+            // Displays open tabs, quick actions (viewport toggle, bookmarks, settings, profile switch), and updates.
             // 3. Thumb-First Bottom Action Drawer (Tabs, Bookmarks, Quick Actions)
             Rectangle {
                 id: actionDrawer
@@ -1468,6 +1485,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Interactive Bookmarks & Folders Manager Sheet ===
+            // Lets users browse, create, move, and delete bookmarks and folders directly inside the browser shell.
             // 3b. Interactive Bookmarks & Folders Manager Sheet
             Rectangle {
                 id: bookmarksSheet
@@ -2408,6 +2427,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Long-Press Website Action Menu & Toast Feedback ===
+            // Offers quick link copy, bookmark destination picker, and transient status toasts.
             // 3c. Long-Press Website Action Menu (Copy / Add to Bookmarks -> Folder or Standalone)
             Rectangle {
                 id: pageActionSheet
@@ -2577,6 +2598,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Address & Search Input Overlay ===
+            // Sits directly above the native Sailfish keyboard for one-handed URL entry and search queries.
             // 4. Thumb-First Address & Search Overlay (sits right above native Sailfish OS keyboard!)
             Rectangle {
                 id: addressDock
@@ -2723,6 +2746,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Web Input Toolbar & Contextual Action Pills ===
+            // Provides the web-form Done/Enter bar plus one-tap pills for SMS OTP, detected calendar events, and updates.
             // 5. Live Web-Page Keyboard Toolbar (sits flush above native Sailfish OS keyboard!)
             Rectangle {
                 id: webInputDock
@@ -3019,6 +3044,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Bottom Thumb Navigation Bar & Gesture Feedback ===
+            // Renders swipe-enabled back/forward/tabs controls, URL pill, and WebApp collapse/restore button.
             // 6. Gesture Feedback Pill (shown while swiping on bottom bar)
             Rectangle {
                 id: gestureHud
@@ -3373,6 +3400,8 @@ WaylandCompositor {
                 }
             }
 
+            // === Fallback Pure-QML Touch Keyboard ===
+            // Lazily instantiated only when Sailfish OS's native Maliit keyboard service is unavailable.
             // 7. Fallback Pure-QML Touch Keyboard (ONLY loaded if native Sailfish OS Maliit IM is unavailable)
             Loader {
                 id: touchKeyboardLoader
@@ -3923,6 +3952,8 @@ WaylandCompositor {
         }
     }
 
+    // === Wayland Toplevel & Popup Surface Components ===
+    // Instantiates Chromium XdgShell surfaces, fixes subsurface scaling, and routes pointer events to popups.
     Component {
         id: chromeComponent
 
@@ -3966,14 +3997,14 @@ WaylandCompositor {
                         }
                     }
                 }
-                if (compositor.activeShellItem === shellItem) {
+                if (compositor && compositor.activeShellItem === shellItem) {
                     compositor.activeShellItem = surviving
                     compositor.activeToplevel = surviving ? (surviving.toplevelObj || null) : null
                 }
                 destroy()
                 if (surviving) {
                     surviving.forceActiveFocus()
-                    Qt.callLater(compositor.syncToplevelSize)
+                    if (compositor) Qt.callLater(compositor.syncToplevelSize)
                 } else {
                     Qt.quit()
                 }
@@ -3982,15 +4013,18 @@ WaylandCompositor {
             // Prevent wl_subsurface children from double-scaling inside surfaceContainer (scale: uiScale)
             // and make floating Chromium Views bubbles (WaylandBubble: Location/Camera/Mic prompts)
             // clickable via synthesized wl_pointer events.
+            property bool _fixingSubsurfaces: false
             function fixSubsurfaces() {
-                if (!compositor || !surfaceContainer) return
+                if (_fixingSubsurfaces || !compositor || !surfaceContainer) return
+                _fixingSubsurfaces = true
+                try {
                 var inv = 1.0 / Math.max(1, compositor.renderScale)
                 var bubbleFound = false
                 for (var i = 0; i < children.length; i++) {
                     var c = children[i]
                     if (!c) continue
-                    c.transformOrigin = Item.TopLeft
-                    c.scale = inv
+                    if (c.transformOrigin !== Item.TopLeft) c.transformOrigin = Item.TopLeft
+                    if (Math.abs(c.scale - inv) > 0.001) c.scale = inv
                     var scaledW = c.width * inv
                     var scaledH = c.height * inv
                     var hasContent = !c.surface || c.surface.hasContent
@@ -3998,29 +4032,33 @@ WaylandCompositor {
                     // while keeping taller modal/permission bubbles (~280-360 DIPs tall) intact.
                     var isToast = scaledW >= 180 && scaledH > 0 && scaledH <= 96 && c.y <= 160
                     if (isToast) {
-                        c.visible = false
-                        c.opacity = 0
-                        c.inputEventsEnabled = false
+                        if (c.visible) c.visible = false
+                        if (c.opacity !== 0) c.opacity = 0
+                        if (c.inputEventsEnabled) c.inputEventsEnabled = false
                         continue
                     }
                     // Only treat real modal/permission dialogs (not tiny status bubbles/tooltips) as interactive bubbles
                     var isFloatingBubble = c.visible && hasContent && !isToast
                         && scaledW >= 180 && scaledH >= 110
                         && (scaledW < surfaceContainer.width * 0.95 || scaledH < surfaceContainer.height * 0.95)
+                    var nextX = c.x
+                    var nextY = c.y
                     if (isFloatingBubble) {
-                        if (c.x < 4) {
-                            c.x = Math.max(4, Math.round((surfaceContainer.width - scaledW) / 2))
+                        if (nextX < 4) {
+                            nextX = Math.max(4, Math.round((surfaceContainer.width - scaledW) / 2))
                         }
-                        if (c.y < 8) {
-                            c.y = 8
+                        if (nextY < 8) {
+                            nextY = 8
                         }
                     }
-                    if (scaledW > 0 && c.x + scaledW > surfaceContainer.width) {
-                        c.x = Math.max(0, surfaceContainer.width - scaledW)
+                    if (scaledW > 0 && nextX + scaledW > surfaceContainer.width) {
+                        nextX = Math.max(0, surfaceContainer.width - scaledW)
                     }
-                    if (scaledH > 0 && c.y + scaledH > surfaceContainer.height) {
-                        c.y = Math.max(0, surfaceContainer.height - scaledH)
+                    if (scaledH > 0 && nextY + scaledH > surfaceContainer.height) {
+                        nextY = Math.max(0, surfaceContainer.height - scaledH)
                     }
+                    if (Math.abs(c.x - nextX) > 0.5) c.x = nextX
+                    if (Math.abs(c.y - nextY) > 0.5) c.y = nextY
                     if (isFloatingBubble) {
                         bubbleFound = true
                         c.inputEventsEnabled = true
@@ -4058,6 +4096,9 @@ WaylandCompositor {
                     if (!bubbleFound && compositor && compositor.activeShellItem) {
                         compositor.activeShellItem.forceActiveFocus()
                     }
+                }
+                } finally {
+                    _fixingSubsurfaces = false
                 }
             }
 
@@ -4111,6 +4152,8 @@ WaylandCompositor {
         }
     }
 
+    // === XdgShell Surface Lifecycle ===
+    // Binds new Chromium toplevel windows and popups into their respective scaled containers.
     XdgShell {
         id: xdgShell
 

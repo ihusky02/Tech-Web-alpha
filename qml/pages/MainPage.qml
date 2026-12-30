@@ -1,9 +1,13 @@
+// Main Sailfish Silica hub page for Tech-Web, providing Chromium engine installation status,
+// touch-friendly bookmark pills, pull-down settings navigation, and a thumb-first bottom omnibox.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: mainPage
 
+    // === Bookmark State, Toast Timer & Launch Helpers ===
+    // Loads bookmarks from techweb_backend.py, handles toast messages, and launches entered URLs.
     property var bookmarks: []
     property string toastText: ""
 
@@ -40,6 +44,8 @@ Page {
         if (status === PageStatus.Active) reloadLists()
     }
 
+    // === Main Scrollable Hub, Pull-Down Menu & Bookmark Grid ===
+    // Exposes configuration subpages, engine install banner, and quick-launch bookmark pills.
     SilicaFlickable {
         id: mainFlick
         anchors {
@@ -228,6 +234,8 @@ Page {
         VerticalScrollDecorator {}
     }
 
+    // === Bottom Thumb Dock & Omnibox ===
+    // Anchors quick navigation chips (Apps, Vault, Sync, Info) and the URL/search bar at the bottom edge.
     // Bottom Thumb Dock: One-Handed Quick Tools + Address/Search Omnibox right at the bottom edge!
     Rectangle {
         id: bottomThumbDock

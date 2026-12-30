@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Popup UI controller for the Tech-Web Chrome companion extension; handles master-password
+// session unlocking, manual E2EE Drive sync, and Chrome Passwords CSV import.
+
+// === DOM References & Chrome CSV Parser ===
+// Updates popup status messages and parses RFC-style quoted CSV exports from Chrome Password Manager.
 const statusEl = document.getElementById("status");
 const masterInput = document.getElementById("masterPw");
 const csvInput = document.getElementById("csvFile");
@@ -56,6 +61,8 @@ function parseChromePasswordsCsv(text) {
   return entries;
 }
 
+// === Session Unlock, Sync & CSV Import Handlers ===
+// Restores last-sync status and wires the unlock, sync-now, and CSV import buttons to the service worker.
 chrome.storage.local.get(["lastSyncText"], (res) => {
   if (res.lastSyncText) setStatus(`Last sync: ${res.lastSyncText}`);
 });

@@ -1,9 +1,13 @@
+// Sailfish Silica page for managing Tech-Web bookmarks and the local AES-256-GCM encrypted
+// password vault, including master-password unlock/lock, login CRUD, and Chrome CSV import.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: vaultPage
 
+    // === Bookmarks & Vault State ===
+    // Loads bookmarks and vault unlock status from techweb_backend.py and manages status banners.
     property var bookmarks: []
     property var passwords: []
     property bool vaultExists: false
@@ -42,6 +46,8 @@ Page {
 
     Component.onCompleted: reloadAll()
 
+    // === Bookmarks Management Section ===
+    // Provides inputs to add new bookmarks and a list with click-to-launch and delete actions.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2
@@ -137,6 +143,8 @@ Page {
                 }
             }
 
+            // === AES-256-GCM Password Vault & Chrome CSV Import ===
+            // Handles master-password unlock/create, locking, adding credentials, clipboard copy, and CSV import.
             SectionHeader {
                 text: appWindow.tr("passwords_section")
             }

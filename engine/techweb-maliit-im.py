@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Native Sailfish OS Maliit (jolla-keyboard) P2P D-Bus client for Tech-Web, forwarding
+# preedit/commit diffs, special keys, and keyboard geometry to the Wayland shell and Chromium.
 """techweb-maliit-im.py - Native Sailfish OS Maliit (jolla-keyboard) P2P D-Bus client.
 
 Connects directly to Sailfish OS's running maliit-server P2P D-Bus socket
@@ -15,6 +17,9 @@ import threading
 from typing import Any, Callable, Dict, Optional, Tuple
 
 
+# === Maliit Protocol Constants & Preedit Diffing ===
+# Maps Maliit content types and Qt key codes, and computes minimal backspace/insert diffs
+# when transforming active preedit strings or committing final text.
 # Maliit contentType enum values (from maliit/namespace.h)
 CONTENT_FREE_TEXT = 0
 CONTENT_NUMBER = 1
@@ -52,6 +57,9 @@ def compute_commit_diff(prev_preedit: str, commit_text: str, replace_len: int = 
     return compute_preedit_diff(prev_preedit or "", str(commit_text or ""))
 
 
+# === Native Maliit P2P D-Bus Bridge ===
+# Runs a background GLib main loop exporting the MeeGo input context D-Bus object so
+# maliit-server can deliver key events, commits, preedits, and input-method area updates.
 class SailfishMaliitBridge:
     """Thread-safe native Sailfish OS Maliit keyboard bridge."""
 

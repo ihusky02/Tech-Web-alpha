@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// crypto.js - Web Crypto AES-256-GCM + PBKDF2-SHA256 wire-compatible with Tech-Web Python backend
+// Web Crypto AES-256-GCM + PBKDF2-SHA256 envelope codec for the Chrome companion extension,
+// wire-compatible with Tech-Web's Python OpenSSL libcrypto implementation.
 
+// === Key Derivation Parameters & Base64 Helpers ===
+// Enforces PBKDF2 iteration bounds and converts byte arrays to/from Base64 for JSON envelopes.
 const PBKDF2_ITERATIONS = 600000;
 const PBKDF2_MIN_ITERATIONS = 100000;
 const PBKDF2_MAX_ITERATIONS = 5000000;
@@ -36,6 +39,8 @@ async function deriveKey(password, saltBytes, iterations = PBKDF2_ITERATIONS) {
   );
 }
 
+// === AES-256-GCM Envelope Encryption & Decryption ===
+// Derives a 256-bit key per envelope and splits/recombines ciphertext and 128-bit GCM authentication tag.
 export async function encryptEnvelope(obj, masterPassword) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));

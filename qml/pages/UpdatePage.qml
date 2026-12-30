@@ -1,9 +1,13 @@
+// Sailfish Silica page for checking and installing SHA-256 verified GitHub Releases updates,
+// switching between Stable and Alpha channels, and inspecting recent engine diagnostic logs.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: updatePage
 
+    // === Channel State & Engine Diagnostics Helpers ===
+    // Queries and toggles Stable/Alpha release channels and fetches the tail of engine_last.log.
     property string activeChannel: "stable"
     property string activeRepo: "ihusky02/Tech-Web"
     property string engineLogText: ""
@@ -45,6 +49,8 @@ Page {
 
     Component.onCompleted: refreshChannel()
 
+    // === Version Info, OTA Updater & Engine Log Viewer ===
+    // Displays installed version, channel switch, release notes, download/restart controls, and log output.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

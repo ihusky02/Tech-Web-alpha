@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// FirstRunProfilePage.qml - First-launch wizard:
-//   Step 1: Choose default Search Engine (Google listed first)
-//   Step 2: Choose Profile (Adult vs Child with 6-digit guardian PIN)
+// Two-step first-run onboarding wizard for Tech-Web on Sailfish OS:
+// Step 1 selects the default search engine; Step 2 chooses Adult or Child profile (with 6-digit Guardian PIN).
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: firstRunPage
 
+    // === Wizard State, Engine Catalog & Submission Handlers ===
+    // Tracks onboarding step, selected engine/profile, PIN validation, and backend setup calls.
     backNavigation: false
     property bool searchOnlyMode: false
     property int currentStep: 1
@@ -134,6 +135,8 @@ Page {
         })
     }
 
+    // === Onboarding Flow Layout & Recovery Code Confirmation ===
+    // Renders the one-time recovery code card, search engine picker, and Adult/Child profile setup.
     SilicaFlickable {
         id: flick
         anchors.fill: parent
@@ -235,9 +238,8 @@ Page {
                 }
             }
 
-            // =================================================================
-            // STEP 1: Search Engine Picker (Google listed first)
-            // =================================================================
+            // === Step 1: Search Engine Picker ===
+            // Lets the user pick their default web search provider (Google listed first).
             Column {
                 visible: firstRunPage.recoveryCode.length === 0 && firstRunPage.currentStep === 1
                 width: parent.width
@@ -401,9 +403,8 @@ Page {
                 }
             }
 
-            // =================================================================
-            // STEP 2: Profile Chooser (Adult vs Child + 6-digit PIN)
-            // =================================================================
+            // === Step 2: Profile & Guardian PIN Chooser ===
+            // Selects Adult vs. Child mode and requires confirming a 6-digit Guardian PIN for Child mode.
             Column {
                 visible: firstRunPage.recoveryCode.length === 0 && firstRunPage.currentStep === 2
                 width: parent.width

@@ -1,9 +1,13 @@
+// Sailfish Silica page for creating, launching, and pinning isolated WebApps/PWAs
+// powered by Tech-Web's shared Chromium engine, including App Grid .desktop shortcuts.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: webappsPage
 
+    // === WebApp Registry State & Feedback Banner ===
+    // Loads saved WebApps from techweb_backend.py and manages transient confirmation banners.
     property var webapps: []
     property string banner: ""
     property string newUa: "mobile"
@@ -27,6 +31,8 @@ Page {
 
     Component.onCompleted: reload()
 
+    // === Add WebApp Form & Saved WebApps List ===
+    // Lets users register new mobile/desktop WebApps, launch them, pin App Grid icons, or delete entries.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

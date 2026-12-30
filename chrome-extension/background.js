@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// background.js - MV3 service worker for automatic Tech-Web <-> Chrome E2EE bookmark & vault sync
+// Manifest V3 service worker for the Tech-Web Chrome companion extension.
+// Performs two-way E2EE synchronization of bookmarks and imported passwords via Google Drive.
 
 import { encryptEnvelope, decryptEnvelope } from "./crypto.js";
 import { getGoogleToken, downloadRemoteEnvelope, uploadRemoteEnvelope } from "./gdrive.js";
 
+// === Bookmark Collection & Conflict-Free Merge ===
+// Walks Chrome's bookmark tree and merges local/remote bookmarks and vault items by timestamp.
 async function collectChromeBookmarks() {
   const tree = await chrome.bookmarks.getTree();
   const out = [];
@@ -49,6 +52,8 @@ function mergeById(localItems, remoteItems) {
   return Array.from(byId.values());
 }
 
+// === End-to-End Encrypted Google Drive Sync Pipeline ===
+// Downloads and decrypts the remote envelope, merges Chrome bookmarks/vault entries, and uploads the new ciphertext.
 export async function runSync(interactive = false) {
   const session = await chrome.storage.session.get(["masterPassword"]);
   const masterPassword = session.masterPassword || "";
@@ -110,6 +115,8 @@ export async function runSync(interactive = false) {
   };
 }
 
+// === Extension Event Triggers & Periodic Sync ===
+// Handles manual popup sync requests, 15-minute alarms, and Chrome bookmark mutation events.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "SYNC_NOW") {
     runSync(!!msg.interactive)

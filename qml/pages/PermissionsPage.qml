@@ -1,9 +1,13 @@
+// Sailfish Silica page for configuring default website privacy and sensor policies
+// (GPS location, camera, microphone, motion/light sensors, notifications, and clipboard).
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: permPage
 
+    // === Permission Policy State & Loader ===
+    // Loads numeric Chromium content-setting defaults (1=Allow, 2=Block, 3=Ask) from techweb_backend.py.
     property int geoVal: 3
     property int camVal: 3
     property int micVal: 3
@@ -34,6 +38,8 @@ Page {
 
     Component.onCompleted: loadPerms()
 
+    // === Site Policy Selectors & Reset Actions ===
+    // Renders per-permission ComboBoxes plus buttons to persist defaults or clear per-site overrides.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

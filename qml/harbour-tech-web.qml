@@ -1,3 +1,5 @@
+// Root Sailfish Silica ApplicationWindow for Tech-Web's hub, onboarding, and settings UI.
+// Hosts global reactive state, user-space runtime QML probing, and the PyOtherSide backend bridge.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 import io.thp.pyotherside 1.5
@@ -8,6 +10,8 @@ import "cover"
 ApplicationWindow {
     id: appWindow
 
+    // === Global Application, Hardware, Sync, DRM & Updater State ===
+    // Stores reactive state shared across all Silica pages plus first-run onboarding triggers.
     // Immutable Tech Suite package identifier — DO NOT CHANGE across releases
     readonly property string techAppId: "tech.web.com.pl"
     property string appVersion: "0.1.0"
@@ -110,6 +114,8 @@ ApplicationWindow {
     signal toastMessage(string text)
     signal drmProbeDone(var result)
 
+    // === Localization, User-Runtime Override & Window Pages ===
+    // Exposes translation helpers and probes ~/.local/share/harbour-tech-web/runtime/qml for OTA updates.
     function tr(key) {
         return I18n.tr(uiLang, key)
     }
@@ -146,6 +152,8 @@ ApplicationWindow {
     cover: Component { CoverPage {} }
     allowedOrientations: defaultAllowedOrientations
 
+    // === PyOtherSide Python Backend & Signal Handlers ===
+    // Loads techweb_backend.py, subscribes to async engine/DRM/update progress events, and queues startup calls.
     Python {
         id: py
         property bool initialized: false
@@ -287,6 +295,8 @@ ApplicationWindow {
         }
     }
 
+    // === Backend Facade, Launchers & Auto-Update Triggers ===
+    // Refreshes hardware/engine/vault/sync/parental state and starts engine, DRM, browser, or OTA actions.
     function callBackend(fn, args, cb) {
         py.ensureLoaded(function() {
             py.call("techweb_backend." + fn, args || [], cb || function() {})

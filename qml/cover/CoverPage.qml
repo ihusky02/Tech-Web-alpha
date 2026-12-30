@@ -1,7 +1,11 @@
+// Sailfish OS home-screen cover for Tech-Web, displaying engine/GPU status, update badge,
+// and quick-launch cover actions for Browser search and YouTube Music.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 CoverBackground {
+    // === Cover Branding & Engine Status ===
+    // Shows the Tech-Web emblem, Chromium engine readiness, active GPU mode, and update version.
     Column {
         anchors {
             left: parent.left
@@ -46,6 +50,8 @@ CoverBackground {
         }
     }
 
+    // === Quick-Launch Cover Actions ===
+    // Provides one-tap cover buttons to launch the browser or YouTube Music WebApp directly.
     CoverActionList {
         CoverAction {
             iconSource: "image://theme/icon-cover-search"

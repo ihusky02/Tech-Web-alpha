@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# uninstall.sh - Complete, clean uninstaller for Tech-Web (harbour-tech-web)
+# Cleanly uninstalls Tech-Web (harbour-tech-web) locally or over SSH, removing system files,
+# the TechApps Settings plugin, and optionally per-user profiles, vault, and Chromium engine.
 #
 # By default, performs a COMPLETE clean uninstall: removes both system files
 # (/usr/share, launcher binary, desktop entries, icons, TechApps Settings plugin)
@@ -31,6 +32,8 @@ LOCAL_MODE=0
 KEEP_DATA=0
 REMOTE=""
 
+# === CLI Argument Parsing ===
+# Parses remote SSH targets and flags controlling local mode and user-data retention.
 for arg in "$@"; do
     case "$arg" in
         --local)      LOCAL_MODE=1 ;;
@@ -51,7 +54,8 @@ for arg in "$@"; do
     esac
 done
 
-# Remote SSH mode
+# === Remote SSH Uninstallation ===
+# Uploads this script to the target device and executes it remotely under root or devel-su.
 if [ "$LOCAL_MODE" -eq 0 ] && [ -n "$REMOTE" ]; then
     case "$REMOTE" in
         *@*) ;;
@@ -77,7 +81,8 @@ if [ "$LOCAL_MODE" -eq 0 ] && [ -n "$REMOTE" ]; then
     exit 0
 fi
 
-# Auto-elevate with devel-su on device
+# === Privilege Elevation & Safe Self-Removal ===
+# Elevates via devel-su when needed and copies the script to /tmp if invoked from /usr/share.
 if [ "$(id -u)" -ne 0 ]; then
     if command -v devel-su >/dev/null 2>&1; then
         echo "Elevating with devel-su (enter your Sailfish OS Developer Mode password)..."
@@ -108,6 +113,8 @@ case "$0" in
         ;;
 esac
 
+# === Process Shutdown & File Cleanup ===
+# Terminates active Tech-Web processes, deletes system assets/plugins/sockets, and purges user data unless --keep-data is set.
 DEF_USER="defaultuser"
 [ -d /home/defaultuser ] || DEF_USER="nemo"
 DEF_HOME="/home/${DEF_USER}"

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# On-demand Sailfish OS Location (GeoClue) and Hardware Sensor (sensorfwd) bridge for Tech-Web,
+# enforcing site permissions and automatic idle shutdown to avoid background battery drain.
 """techweb-sailfish-sensors.py - Standard Sailfish OS on-demand Location & Sensor bridge.
 
 Uses 100% official Sailfish OS middleware APIs present across all official and community
@@ -30,6 +32,8 @@ try:
 except Exception:
     dbus = None
 
+# === Constants, Permissions & GeoClue Provider Discovery ===
+# Configures idle timeouts and discovers installed Sailfish GeoClue providers plus IP coarse fallback.
 SETTINGS_PATH = os.path.expanduser("~/.local/share/harbour-tech-web/settings.json")
 GEOCLUE_PROVIDERS_DIR = "/usr/share/geoclue-providers"
 GPS_IDLE_TIMEOUT = 30.0
@@ -155,6 +159,9 @@ def _fetch_coarse_network_location() -> Optional[Dict[str, Any]]:
         return None
 
 
+# === On-Demand GeoClue & sensorfwd Bridge ===
+# Manages reference-counted GeoClue and sensorfwd handles with an idle watchdog thread that
+# releases hardware sensors automatically after inactivity.
 class SailfishSensorBridge:
     """Thread-safe on-demand Sailfish OS GeoClue + sensorfwd bridge."""
 

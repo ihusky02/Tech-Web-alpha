@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// TechAppsSettings.qml - Unified pluggable Sailfish OS Settings hub for all Tech-* applications
+// Unified Sailfish OS Settings hub page that discovers installed Tech-* plugins via
+// techapps_backend.py and opens each app's dedicated Silica settings page.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 import io.thp.pyotherside 1.5
@@ -7,6 +8,8 @@ import io.thp.pyotherside 1.5
 Page {
     id: root
 
+    // === Hub State & PyOtherSide Discovery ===
+    // Loads the list of registered TechApps plugins on startup and whenever the page becomes active.
     allowedOrientations: Orientation.All
     property string uiLang: Qt.locale().name.slice(0, 2).toLowerCase()
     property var appsList: []
@@ -42,6 +45,8 @@ Page {
         }
     }
 
+    // === Hub Layout, Hero Card & Plugin Tiles ===
+    // Displays the TechApps banner and clickable cards for each installed Tech application.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: mainCol.height + Theme.paddingLarge * 2

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// TechWebSettingsPage.qml - Drop-in Tech-Web settings page for Sailfish OS Settings > TechApps
-// Houses Parental Control (Adult/Child profiles, 6-digit PIN, Audit Logs) + Graphics, DRM, Permissions & Updates.
+// Drop-in Tech-Web settings page embedded in Sailfish OS Settings -> TechApps,
+// unifying Parental Control (profiles, 6-digit PIN, audit logs) with search, GPU, DRM, permissions, and updates.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 import io.thp.pyotherside 1.5
@@ -8,6 +8,8 @@ import io.thp.pyotherside 1.5
 Page {
     id: page
 
+    // === Settings State, Option Models & Control Synchronization ===
+    // Holds live browser/parental config, dropdown option catalogs, and helpers mapping values to Silica controls.
     allowedOrientations: Orientation.All
     property string uiLang: Qt.locale().name.slice(0, 2).toLowerCase()
     property bool guardianUnlocked: false
@@ -183,6 +185,8 @@ Page {
         return page.t("Operacja nie powiodła się.", "Operation failed.")
     }
 
+    // === Guardian PIN Actions, Profile Switching & PyOtherSide Bridge ===
+    // Invokes techweb_settings_helper.py for unlocking, PIN setup/reset, profile switching, and policy patches.
     function reloadSettings() {
         py.call("techweb_settings_helper.get_settings", [], function(res) {
             if (res) {
@@ -343,9 +347,8 @@ Page {
                 description: "v" + cfg.version + " • " + (page.parental.isChild ? page.t("Profil: Dziecko 🔒", "Profile: Child 🔒") : page.t("Profil: Dorosły", "Profile: Adult"))
             }
 
-            // ================================================================
-            // 1. PARENTAL CONTROL & PROFILES (Unified in TechApps -> Tech-Web)
-            // ================================================================
+            // === Parental Control, Guardian Zone & PIN Management ===
+            // Displays active profile status, security alerts, PIN setup/unlock/recovery flows, and child logging policies.
             SectionHeader {
                 text: page.t("Kontrola rodzicielska i profile", "Parental Control & Profiles")
             }
@@ -894,9 +897,8 @@ Page {
                 wrapMode: Text.Wrap
             }
 
-            // ================================================================
-            // 2. GRAPHICS, DRM, PERMISSIONS & UPDATES (PIN-protected in Child mode)
-            // ================================================================
+            // === Browser Engine, Search, Graphics, DRM, Permissions & Updates ===
+            // Exposes general Tech-Web configuration, automatically PIN-locked whenever Child mode is active.
             Column {
                 width: parent.width
                 spacing: Theme.paddingSmall

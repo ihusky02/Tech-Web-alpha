@@ -1,9 +1,13 @@
+// Sailfish Silica page for managing optional Widevine L3 DRM playback in Tech-Web,
+// including Google CDM download/removal, enable toggle, and live EME/codec self-tests.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: drmPage
 
+    // === DRM Status & Probe Signal Wiring ===
+    // Tracks Widevine install/probe state and subscribes to backend drmProbeDone/dataRefreshed signals.
     property bool probing: false
     property var probeResult: null
     property string banner: ""
@@ -41,6 +45,8 @@ Page {
         if (status === PageStatus.Active) refreshDrm()
     }
 
+    // === Widevine Status Card, Controls & Live EME Self-Test ===
+    // Displays CDM version/hash details, opt-in kill-switch, installer actions, and codec probe output.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

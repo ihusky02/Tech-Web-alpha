@@ -1,9 +1,13 @@
+// Sailfish Silica page for configuring end-to-end encrypted Google Drive appDataFolder sync
+// via OAuth2 Device Flow, matching the Chrome MV3 companion extension.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: syncPage
 
+    // === OAuth Device Flow & Sync Status State ===
+    // Tracks connection status, device verification codes, and last-sync timestamps from techweb_backend.py.
     property bool connected: false
     property string lastSyncText: ""
     property string deviceUserCode: ""
@@ -26,6 +30,8 @@ Page {
 
     Component.onCompleted: reload()
 
+    // === OAuth Configuration, Device Sign-In & Sync Controls ===
+    // Renders Client ID/Secret inputs, Device Flow sign-in/approval buttons, and manual sync triggers.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

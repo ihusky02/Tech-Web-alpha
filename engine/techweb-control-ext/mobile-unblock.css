@@ -2,13 +2,23 @@
 /* Tech-Web Mobile App-Nag Unblocker (Reddit & Play Store interstitial overlays) */
 
 xpromo-app-selector,
+xpromo-new-app-selector,
 xpromo-bottom-sheet,
+#xpromo-bottom-sheet,
+xpromo-blocking-modal,
 xpromo-nsfw-blocking-modal-desktop,
 xpromo-nsfw-blocking-container,
+shreddit-upsell-dialog,
+[id^="app-upsell-blocking-bottom-sheet"],
+.configured-xpromo-bottom-sheet,
+.configured-xpromo,
 shreddit-async-loader[bundlename*="xpromo"],
 shreddit-async-loader[bundlename*="app_selector"],
 shreddit-async-loader[bundlename*="blocking_modal"],
+shreddit-async-loader[bundlename*="upsell"],
+shreddit-async-loader[bundlename*="bottom_sheet"],
 .XPromoPopup,
+.XPromoPopupRpl,
 .XPromoBlockingModal,
 .XPromoBottomBar,
 a[href*="play.google.com/store/apps/details?id=com.reddit"] {
@@ -17,7 +27,15 @@ a[href*="play.google.com/store/apps/details?id=com.reddit"] {
   pointer-events: none !important;
 }
 
-html, body {
-  overflow: auto !important;
+html.scroll-disabled,
+body.scroll-disabled,
+html.overflow-hidden,
+body.overflow-hidden,
+html.scroll-is-blocked,
+body.scroll-is-blocked,
+html.rpl-scroll-lock,
+body.rpl-scroll-lock {
+  overflow-y: auto !important;
+  pointer-events: auto !important;
   position: static !important;
 }

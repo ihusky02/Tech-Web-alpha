@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// SearchEnginePage.qml - In-app default search engine selector (synced with TechApps -> Tech-Web)
+// Sailfish Silica page for choosing Tech-Web's default web search engine, synced with
+// TechApps Settings and used by the omnibox and new-tab home page.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 
 Page {
     id: searchPage
 
+    // === Search Engine Catalog & Persistence ===
+    // Maintains the fallback catalog, resolves localized descriptions, and saves selected engines.
     property string banner: ""
     property bool busy: false
 
@@ -66,6 +69,8 @@ Page {
         })
     }
 
+    // === Interactive Search Engine List ===
+    // Displays selectable provider cards with branded badges, descriptions, and active checkmarks.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

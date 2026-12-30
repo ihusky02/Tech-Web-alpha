@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Tech-Web MAIN-world Sailfish OS Geolocation & Motion/Orientation Bridge */
+// MAIN-world script injected at document_start to expose mobile/TikTok Client Hints and bridge
+// standard Web Geolocation and DeviceMotion/DeviceOrientation APIs to Sailfish OS middleware.
 (function () {
   if (window.__techWebSensorsHooked) return;
   window.__techWebSensorsHooked = true;
 
+  // === Client Hints Compatibility & App-Scheme Trap Guard ===
+  // Aligns navigator.userAgentData with DNR headers and unwraps TikTok onelink/intent popups.
   // 0. True Mobile Client Hints (navigator.userAgentData / maxTouchPoints) + TikTok Full-Web Compatibility
   try {
     const isTikTok = /(?:^|\.)tiktok\.com$/i.test(String(location.hostname || ""));
@@ -150,6 +153,8 @@
     }
   } catch (e) {}
 
+  // === Cross-World Sensor RPC Transport ===
+  // Sends numbered postMessage requests to the isolated content script and formats W3C geo responses.
   let reqSeq = 1;
   const pending = new Map();
 
@@ -218,6 +223,8 @@
     return false;
   }
 
+  // === Sailfish OS GeoClue Geolocation Shim ===
+  // Wraps navigator.geolocation to obtain Chromium permission first, then serve hardware fixes from Sailfish GeoClue.
   // 1. Sailfish OS GeoClue Geolocation bridge (only activates AFTER Chromium's real permission prompt grants access)
   if (window.isSecureContext && navigator.geolocation) {
     const geo = navigator.geolocation;
@@ -440,6 +447,8 @@
     });
   }
 
+  // === Sailfish OS sensorfwd Motion & Orientation Shim ===
+  // Activates on-demand polling only while deviceorientation/devicemotion listeners are attached and permitted.
   // 2. Sailfish OS sensorfwd Motion & Orientation bridge (only active when listeners exist AND allowed in Tech-Web settings)
   if (window.isSecureContext) {
     let oriListeners = 0;
@@ -509,12 +518,24 @@
 
     const origAdd = window.addEventListener.bind(window);
     const origRem = window.removeEventListener.bind(window);
+    const wrappedOnce = new WeakMap();
     window.addEventListener = function (type, listener, opts) {
       const kind = SENSOR_EVENTS[String(type || "").toLowerCase()];
       if (kind && listener) {
+        const isOnce = !!(opts && typeof opts === "object" && opts.once);
         if (kind === "ori") oriListeners++;
         else motListeners++;
         maybeStartMotionLoop();
+        if (isOnce && typeof listener === "function") {
+          const proxy = function () {
+            if (kind === "ori") oriListeners = Math.max(0, oriListeners - 1);
+            else motListeners = Math.max(0, motListeners - 1);
+            if (oriListeners === 0 && motListeners === 0) stopMotionLoop();
+            return listener.apply(this, arguments);
+          };
+          wrappedOnce.set(listener, proxy);
+          return origAdd(type, proxy, opts);
+        }
       }
       return origAdd(type, listener, opts);
     };
@@ -524,6 +545,11 @@
         if (kind === "ori") oriListeners = Math.max(0, oriListeners - 1);
         else motListeners = Math.max(0, motListeners - 1);
         if (oriListeners === 0 && motListeners === 0) stopMotionLoop();
+        const proxy = typeof listener === "function" ? wrappedOnce.get(listener) : null;
+        if (proxy) {
+          wrappedOnce.delete(listener);
+          return origRem(type, proxy, opts);
+        }
       }
       return origRem(type, listener, opts);
     };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// TechWebAuditPage.qml - Guardian Activity & Bypass-Attempt Audit Log Viewer (TechApps -> Tech-Web)
+// Guardian audit log viewer embedded under Sailfish OS Settings -> TechApps -> Tech-Web,
+// showing Child-profile browsing visits, failed PIN/bypass attempts, and SHA-256 tamper status.
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 import io.thp.pyotherside 1.5
@@ -7,6 +8,8 @@ import io.thp.pyotherside 1.5
 Page {
     id: auditPage
 
+    // === Audit Report State, Formatting & PyOtherSide Loader ===
+    // Holds filtered security/visit records, formats badges and timestamps, and queries techweb_settings_helper.py.
     allowedOrientations: Orientation.All
     property string uiLang: Qt.locale().name.slice(0, 2).toLowerCase()
     property string guardianPin: ""
@@ -121,6 +124,8 @@ Page {
         }
     }
 
+    // === Integrity Banner, Filter Chips & Event/Visit Feeds ===
+    // Displays tamper warnings, summary counters, filter tabs, top domains, security events, and visited URLs.
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge * 2

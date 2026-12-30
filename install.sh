@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# install.sh - Install Tech-Web (harbour-tech-web) on Sailfish OS
+# Installs Tech-Web (harbour-tech-web) locally on a Sailfish OS device or remotely over SSH,
+# copying QML/Python/engine assets, icons, desktop entries, and the TechApps Settings plugin.
 #
 # Usage:
 #   Directly on phone:  devel-su sh install.sh   (or simply: sh install.sh)
@@ -10,6 +11,9 @@ set -eu
 APP_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 APP_NAME="harbour-tech-web"
 
+# === Remote SSH Deployment ===
+# Streams the repository archive to the Sailfish OS device over a multiplexed SSH socket
+# and executes this script locally as root or via devel-su.
 if [ $# -ge 1 ] && [ "$1" != "--local" ]; then
     REMOTE="$1"
     case "$REMOTE" in
@@ -44,6 +48,8 @@ if [ $# -ge 1 ] && [ "$1" != "--local" ]; then
     exit 0
 fi
 
+# === Privilege Elevation ===
+# Re-executes the local installation via devel-su when launched as a regular Sailfish user.
 if [ "$(id -u)" -ne 0 ]; then
     if command -v devel-su >/dev/null 2>&1; then
         echo "Elevating with devel-su (enter your Sailfish OS Developer Mode password)..."
@@ -53,6 +59,8 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# === System Files, Launcher Symlink & Icons ===
+# Copies QML, Python, engine scripts, desktop entries, and hicolor icons into /usr/share.
 echo "Installing Tech-Web into /usr/share/${APP_NAME}..."
 mkdir -p \
     "/usr/share/${APP_NAME}/qml/pages" \
@@ -88,6 +96,9 @@ for sz in 86 108 128 172; do
     fi
 done
 
+# === Permissions, Dependencies, TechApps Hub & Cache Refresh ===
+# Normalizes file modes/ownership, ensures Sailfish QML runtime packages, registers the Settings
+# plugin, refreshes desktop caches, and clears any stale user-runtime override.
 find "/usr/share/${APP_NAME}" -type d -exec chmod 0755 {} +
 find "/usr/share/${APP_NAME}" -type f -exec chmod 0644 {} +
 chmod 0755 "/usr/share/${APP_NAME}/engine/"*.sh
