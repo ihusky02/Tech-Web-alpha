@@ -10,11 +10,13 @@ Binds strictly to 127.0.0.1.
 from __future__ import annotations
 
 import atexit
+import hmac
 import http.server
 import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -987,9 +989,38 @@ def _load_maliit_im(ctrl: ControlState, power: RendererPowerManager):
 
 
 # === Loopback HTTP API Handler & Server Entrypoint ===
-# Serves GET/POST endpoints on 127.0.0.1 for compositor long-polling, extension polling,
-# navigation, tabs, bookmarks, OTP, calendar drafts, sensors, Maliit IM, and parental PIN checks.
-def make_handler(ctrl: ControlState, power: RendererPowerManager, sensors: Any = None, parental: Any = None, maliit: Any = None):
+# Serves authenticated GET/POST endpoints on 127.0.0.1 with strict Host/Origin validation,
+# zero wildcard CORS, and separated QML vs Extension 256-bit session tokens.
+_EXT_ALLOWED_GET_PATHS = frozenset({
+    "/ext/poll",
+    "/sensors/location",
+    "/sensors/motion",
+    "/sensors/status",
+})
+
+_EXT_ALLOWED_POST_PATHS = frozenset({
+    "/ext/state",
+    "/ext/focus",
+    "/ext/calendar",
+    "/ext/longpress",
+    "/ext/visit",
+    "/ext/bypass",
+    "/calendar/draft",
+})
+
+
+def make_handler(
+    ctrl: ControlState,
+    power: RendererPowerManager,
+    sensors: Any = None,
+    parental: Any = None,
+    maliit: Any = None,
+    qml_token: Optional[str] = None,
+    ext_token: Optional[str] = None,
+    expected_port: Optional[int] = None,
+):
+    auth_enabled = bool(qml_token or ext_token)
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
@@ -999,14 +1030,58 @@ def make_handler(ctrl: ControlState, power: RendererPowerManager, sensors: Any =
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            origin = str(self.headers.get("Origin") or "").strip()
+            if origin.startswith("chrome-extension://"):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
             self.end_headers()
             try:
                 self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
+
+        def _authorize(self, method: str, path: str) -> bool:
+            # 1. Host header check prevents DNS rebinding attacks
+            host = str(self.headers.get("Host") or "").strip().lower()
+            if host:
+                if expected_port:
+                    allowed_hosts = (f"127.0.0.1:{expected_port}", f"localhost:{expected_port}")
+                    if host not in allowed_hosts:
+                        self._send_json({"ok": False, "error": "forbidden_host"}, 403)
+                        return False
+                else:
+                    if not (host.startswith("127.0.0.1") or host.startswith("localhost")):
+                        self._send_json({"ok": False, "error": "forbidden_host"}, 403)
+                        return False
+
+            # 2. Origin header check blocks cross-origin web pages (only chrome-extension:// or no Origin allowed)
+            origin = str(self.headers.get("Origin") or "").strip()
+            if origin and not origin.startswith("chrome-extension://"):
+                self._send_json({"ok": False, "error": "forbidden_origin"}, 403)
+                return False
+
+            if not auth_enabled:
+                return True
+
+            supplied = str(self.headers.get("X-TechWeb-Token") or "").strip()
+            if not supplied:
+                self._send_json({"ok": False, "error": "missing_token"}, 403)
+                return False
+
+            if qml_token and hmac.compare_digest(supplied, qml_token):
+                return True
+
+            if ext_token and hmac.compare_digest(supplied, ext_token):
+                allowed = _EXT_ALLOWED_GET_PATHS if method == "GET" else _EXT_ALLOWED_POST_PATHS
+                if path in allowed:
+                    return True
+                self._send_json({"ok": False, "error": "insufficient_scope"}, 403)
+                return False
+
+            self._send_json({"ok": False, "error": "invalid_token"}, 403)
+            return False
 
         def _read_json(self) -> Dict[str, Any]:
             n = int(self.headers.get("Content-Length") or "0")
@@ -1019,11 +1094,28 @@ def make_handler(ctrl: ControlState, power: RendererPowerManager, sensors: Any =
                 return {}
 
         def do_OPTIONS(self) -> None:
-            self._send_json({"ok": True})
+            origin = str(self.headers.get("Origin") or "").strip()
+            host = str(self.headers.get("Host") or "").strip().lower()
+            host_ok = (not host) or (
+                host in (f"127.0.0.1:{expected_port}", f"localhost:{expected_port}")
+                if expected_port
+                else (host.startswith("127.0.0.1") or host.startswith("localhost"))
+            )
+            if host_ok and origin.startswith("chrome-extension://"):
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-TechWeb-Token")
+                self.send_header("Vary", "Origin")
+                self.end_headers()
+                return
+            self._send_json({"ok": False, "error": "cors_disabled"}, 403)
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            if not self._authorize("GET", path):
+                return
             if path == "/ui/events":
                 qs = urllib.parse.parse_qs(parsed.query)
                 try:
@@ -1109,6 +1201,8 @@ def make_handler(ctrl: ControlState, power: RendererPowerManager, sensors: Any =
 
         def do_POST(self) -> None:
             path = urllib.parse.urlparse(self.path).path
+            if not self._authorize("POST", path):
+                return
             body = self._read_json()
             if path == "/ext/state":
                 ctrl.update_state(body)
@@ -1437,7 +1531,45 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _on_sig)
     signal.signal(signal.SIGINT, _on_sig)
 
+    qml_token = (os.environ.get("TECHWEB_QML_TOKEN") or "").strip() or secrets.token_urlsafe(32)
+    ext_token = (os.environ.get("TECHWEB_EXT_TOKEN") or "").strip() or secrets.token_urlsafe(32)
+    info_file = (os.environ.get("TECHWEB_BRIDGE_INFO_FILE") or "").strip()
+
     srv = _ReusableThreadingHTTPServer(("127.0.0.1", bridge_port), make_handler(ctrl, power, sensors, parental, maliit))
+    actual_port = int(srv.server_port)
+    srv.RequestHandlerClass = make_handler(
+        ctrl,
+        power,
+        sensors,
+        parental,
+        maliit,
+        qml_token=qml_token,
+        ext_token=ext_token,
+        expected_port=actual_port,
+    )
+
+    if info_file:
+        try:
+            info_path = Path(info_file)
+            info_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = info_path.with_suffix(".json.tmp")
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "port": actual_port,
+                        "pid": os.getpid(),
+                        "qmlToken": qml_token,
+                        "extToken": ext_token,
+                    },
+                    fh,
+                    separators=(",", ":"),
+                )
+            os.replace(str(tmp_path), str(info_path))
+            os.chmod(str(info_path), 0o600)
+        except OSError:
+            pass
+
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

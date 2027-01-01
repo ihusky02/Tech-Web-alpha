@@ -48,8 +48,11 @@ function parseChromePasswordsCsv(text) {
     const name = (cols[idx("name")] || url || "Login").trim();
     const note = (cols[idx("note")] || "").trim();
     if (!password && !username) continue;
+    const uid = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+      : Array.from(crypto.getRandomValues(new Uint8Array(8))).map((b) => b.toString(16).padStart(2, "0")).join("");
     entries.push({
-      id: "pw_" + Math.random().toString(16).slice(2) + i,
+      id: "pw_" + uid + "_" + i,
       name,
       url,
       username,
@@ -105,14 +108,26 @@ document.getElementById("importBtn").addEventListener("click", async () => {
     setStatus("No password rows found in CSV.", true);
     return;
   }
-  const prev = (await chrome.storage.local.get(["importedPasswords"])).importedPasswords || [];
-  await chrome.storage.local.set({ importedPasswords: [...prev, ...parsed] });
-  setStatus(`Imported ${parsed.length} logins. Syncing...`);
+  // Require unlocked session and hold imported logins in RAM-only chrome.storage.session
+  // (never write plaintext passwords to chrome.storage.local on disk — SEC-004).
+  if ((masterInput.value || "").length >= 4) {
+    await chrome.storage.session.set({ masterPassword: masterInput.value });
+    masterInput.value = "";
+  }
+  const sess = await chrome.storage.session.get(["masterPassword", "pendingImportedPasswords"]);
+  if (!sess.masterPassword) {
+    setStatus("Unlock with your master password first so imported logins stay encrypted.", true);
+    return;
+  }
+  const prev = Array.isArray(sess.pendingImportedPasswords) ? sess.pendingImportedPasswords : [];
+  await chrome.storage.session.set({ pendingImportedPasswords: [...prev, ...parsed] });
+  await chrome.storage.local.remove("importedPasswords");
+  setStatus(`Imported ${parsed.length} logins into encrypted session. Syncing...`);
   chrome.runtime.sendMessage({ type: "SYNC_NOW", interactive: true }, (res) => {
     if (res && res.ok) {
-      setStatus(`Imported ${parsed.length} & synced (${res.passwordsCount} total logins).`);
+      setStatus(`Imported ${parsed.length} & encrypted/synced (${res.passwordsCount} total logins).`);
     } else {
-      setStatus(`Imported ${parsed.length} locally. ${res?.error || "Unlock & sync to upload."}`, true);
+      setStatus(`Held ${parsed.length} in RAM session only. ${res?.error || "Retry sync to upload."}`, true);
     }
   });
 });

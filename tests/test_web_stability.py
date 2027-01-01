@@ -72,6 +72,13 @@ class WebStabilityTests(unittest.TestCase):
         # Cap raster threads dynamically and bound media cache
         self.assertIn("--num-raster-threads=${RASTER_THREADS:-2}", launch_sh)
         self.assertIn("--media-cache-size=33554432", launch_sh)
+        self.assertIn('AUTOPLAY_POLICY="document-user-activation-required"', launch_sh)
+
+        # Video autoplay blocker in MAIN world exempts only Facebook & TikTok
+        sensors_js = (ROOT / "engine" / "techweb-control-ext" / "page-sensors.js").read_text(encoding="utf-8")
+        self.assertIn("installVideoAutoplayBlocker", sensors_js)
+        self.assertIn("facebook\\.com|fb\\.com|fb\\.watch|tiktok\\.com", sensors_js)
+        self.assertIn("Autoplay blocked by Tech-Web", sensors_js)
         # Verify /dev/shm size (not only writability) before enabling shm
         self.assertIn('os.statvfs("/dev/shm")', launch_sh)
         self.assertIn("DISABLE_DEV_SHM", launch_sh)

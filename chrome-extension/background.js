@@ -52,16 +52,32 @@ function mergeById(localItems, remoteItems) {
   return Array.from(byId.values());
 }
 
+// Purge any legacy plaintext importedPasswords key from chrome.storage.local on startup (SEC-004).
+chrome.storage.local.remove("importedPasswords").catch(() => {});
+
 // === End-to-End Encrypted Google Drive Sync Pipeline ===
-// Downloads and decrypts the remote envelope, merges Chrome bookmarks/vault entries, and uploads the new ciphertext.
+// Downloads and decrypts the remote envelope, merges Chrome bookmarks/vault entries,
+// uploads the new ciphertext, and stores any local cache ONLY as an AES-256-GCM encrypted envelope.
 export async function runSync(interactive = false) {
-  const session = await chrome.storage.session.get(["masterPassword"]);
+  const session = await chrome.storage.session.get(["masterPassword", "pendingImportedPasswords"]);
   const masterPassword = session.masterPassword || "";
   if (!masterPassword) {
     return { ok: false, error: "Unlock with your master password in the popup first." };
   }
-  const localData = await chrome.storage.local.get(["importedPasswords"]);
-  const localPws = localData.importedPasswords || [];
+
+  let cachedPws = [];
+  const localData = await chrome.storage.local.get(["encryptedVaultCache"]);
+  if (localData.encryptedVaultCache) {
+    try {
+      const dec = await decryptEnvelope(localData.encryptedVaultCache, masterPassword);
+      if (Array.isArray(dec)) cachedPws = dec;
+      else if (dec && Array.isArray(dec.passwords)) cachedPws = dec.passwords;
+    } catch (e) {
+      cachedPws = [];
+    }
+  }
+  const pendingPws = Array.isArray(session.pendingImportedPasswords) ? session.pendingImportedPasswords : [];
+  const localPws = mergeById(pendingPws, cachedPws);
 
   const token = await getGoogleToken(interactive);
   const { fileId, envelope } = await downloadRemoteEnvelope(token);
@@ -101,11 +117,14 @@ export async function runSync(interactive = false) {
   const newEnv = await encryptEnvelope(payload, masterPassword);
   await uploadRemoteEnvelope(token, fileId, newEnv);
 
+  const encryptedCache = await encryptEnvelope({ schema: 1, passwords: mergedPws }, masterPassword);
   const nowStr = new Date().toLocaleString();
+  await chrome.storage.local.remove("importedPasswords");
   await chrome.storage.local.set({
-    importedPasswords: mergedPws,
+    encryptedVaultCache: encryptedCache,
     lastSyncText: nowStr
   });
+  await chrome.storage.session.remove("pendingImportedPasswords");
 
   return {
     ok: true,

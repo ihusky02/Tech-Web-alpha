@@ -24,6 +24,7 @@ import ctypes
 import ctypes.util
 import datetime
 import hashlib
+import hmac
 import http.server
 import io
 import json
@@ -756,6 +757,28 @@ def get_engine_status() -> Dict[str, Any]:
     ver_file = ENGINE_DIR / "ENGINE_VERSION"
     if ver_file.is_file():
         version = ver_file.read_text(encoding="utf-8", errors="ignore").strip()
+    suite = ""
+    suite_file = ENGINE_DIR / "ENGINE_SUITE"
+    if suite_file.is_file():
+        suite = suite_file.read_text(encoding="utf-8", errors="ignore").strip()
+    if not suite and installed:
+        os_rel = ROOTFS_DIR / "etc" / "os-release"
+        if os_rel.is_file():
+            try:
+                for line in os_rel.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("VERSION_CODENAME="):
+                        suite = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+            except OSError:
+                pass
+    pkg_version = ""
+    pkg_file = ENGINE_DIR / "ENGINE_PKG_VERSION"
+    if pkg_file.is_file():
+        pkg_version = pkg_file.read_text(encoding="utf-8", errors="ignore").strip()
+    updated_at = ""
+    upd_file = ENGINE_DIR / "ENGINE_UPDATED_AT"
+    if upd_file.is_file():
+        updated_at = upd_file.read_text(encoding="utf-8", errors="ignore").strip()
     size_mb = 0
     if installed:
         try:
@@ -770,14 +793,136 @@ def get_engine_status() -> Dict[str, Any]:
                 size_mb = int(proc.stdout.split()[0])
         except Exception:
             size_mb = 0
+    target_suite = "trixie"
+    needs_migration = bool(installed and suite and suite != target_suite)
     return {
         "installed": installed,
         "installing": _ENGINE_INSTALLING,
         "version": version,
+        "pkgVersion": pkg_version,
+        "suite": suite,
+        "targetSuite": target_suite,
+        "needsSuiteMigration": needs_migration,
+        "updatedAt": updated_at,
         "sizeMb": size_mb,
         "hasQt5Compositor": Path("/opt/qt5/bin/qmlscene").is_file(),
         "rootfsPath": str(ROOTFS_DIR),
     }
+
+
+def check_engine_update() -> Dict[str, Any]:
+    """Check Debian security repo inside rootfs for a newer Chromium package or suite migration."""
+    st = get_engine_status()
+    if not st["installed"]:
+        return {"ok": False, "error": "Chromium engine is not installed"}
+    script = _find_engine_script("techweb-engine-update.sh")
+    if not script:
+        return {"ok": False, "error": "Engine update script not found"}
+
+    def _worker() -> None:
+        try:
+            proc = subprocess.run(
+                ["sh", str(script), "--check"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=90,
+            )
+            kv: Dict[str, str] = {}
+            for line in (proc.stdout or "").splitlines():
+                if "=" in line and not line.startswith("STAGE:"):
+                    k, v = line.split("=", 1)
+                    kv[k.strip()] = v.strip()
+            if proc.returncode == 0:
+                _emit("engineUpdateCheckFinished", {
+                    "ok": True,
+                    "installedPkg": kv.get("INSTALLED_PKG", ""),
+                    "candidatePkg": kv.get("CANDIDATE_PKG", ""),
+                    "updateAvailable": kv.get("UPDATE_AVAILABLE", "false") == "true",
+                    "suite": kv.get("SUITE", st.get("suite", "")),
+                    "targetSuite": kv.get("TARGET_SUITE", "trixie"),
+                    "needsSuiteMigration": kv.get("NEEDS_MIGRATION", "false") == "true",
+                    "error": "",
+                })
+            else:
+                _emit("engineUpdateCheckFinished", {
+                    "ok": False,
+                    "updateAvailable": False,
+                    "suite": st.get("suite", ""),
+                    "targetSuite": "trixie",
+                    "needsSuiteMigration": bool(st.get("needsSuiteMigration")),
+                    "error": (proc.stdout or f"Exit code {proc.returncode}").strip()[-240:],
+                })
+        except Exception as exc:
+            _emit("engineUpdateCheckFinished", {
+                "ok": False,
+                "updateAvailable": False,
+                "suite": st.get("suite", ""),
+                "targetSuite": "trixie",
+                "needsSuiteMigration": bool(st.get("needsSuiteMigration")),
+                "error": str(exc),
+            })
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"ok": True}
+
+
+def update_engine(migrate_suite: bool = False) -> Dict[str, Any]:
+    """Upgrade Chromium security packages in-place, or rebuild rootfs on Debian 13 trixie (preserving profiles)."""
+    if migrate_suite:
+        return install_engine(force=True)
+    global _ENGINE_INSTALLING
+    if _ENGINE_INSTALLING:
+        return {"ok": False, "error": "Engine update already running"}
+    script = _find_engine_script("techweb-engine-update.sh")
+    if not script:
+        return {"ok": False, "error": "Engine update script not found"}
+    _ENGINE_INSTALLING = True
+
+    def _worker() -> None:
+        global _ENGINE_INSTALLING
+        try:
+            proc = subprocess.Popen(
+                ["sh", str(script)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            last_lines: List[str] = []
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                last_lines.append(line)
+                if len(last_lines) > 20:
+                    last_lines.pop(0)
+                if line.startswith("STAGE:"):
+                    parts = line.split(":", 2)
+                    stage_key = parts[1] if len(parts) > 1 else "working"
+                    msg = parts[2] if len(parts) > 2 else line
+                    _emit("engineInstallProgress", {"stage": stage_key, "message": msg})
+            rc = proc.wait()
+            st = get_engine_status()
+            if rc == 0 and st["installed"]:
+                _emit("engineInstallFinished", {
+                    "ok": True,
+                    "version": st["version"],
+                    "pkgVersion": st["pkgVersion"],
+                    "suite": st["suite"],
+                    "sizeMb": st["sizeMb"],
+                })
+            else:
+                err_tail = " | ".join(last_lines[-3:]) if last_lines else f"Exit code {rc}"
+                _emit("engineInstallFinished", {"ok": False, "error": err_tail})
+        except Exception as exc:
+            _emit("engineInstallFinished", {"ok": False, "error": str(exc)})
+        finally:
+            _ENGINE_INSTALLING = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"ok": True}
 
 
 def install_engine(force: bool = False) -> Dict[str, Any]:
@@ -976,11 +1121,17 @@ def list_webapps() -> List[Dict[str, Any]]:
     return apps
 
 
+def _sanitize_desktop_text(raw: str, max_len: int = 120) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or "")).strip()[:max_len]
+
+
 def save_webapp(name: str, url: str, ua: str = "mobile", category: str = "WebApp", pinned: bool = True) -> Dict[str, Any]:
-    clean_name = (name or "").strip()
+    clean_name = _sanitize_desktop_text(name, max_len=80)
     clean_url = normalize_url(url)
     if not clean_name:
         return {"ok": False, "error": "WebApp name is required"}
+    if not re.match(r"^https?://", clean_url, re.IGNORECASE):
+        return {"ok": False, "error": "WebApp URL must use http:// or https://"}
     apps = list_webapps()
     base_id = _safe_id(clean_name)
     existing_ids = {a.get("id") for a in apps}
@@ -993,43 +1144,50 @@ def save_webapp(name: str, url: str, ua: str = "mobile", category: str = "WebApp
         "id": aid,
         "name": clean_name,
         "url": clean_url,
-        "category": (category or "WebApp").strip(),
+        "category": _sanitize_desktop_text(category or "WebApp", max_len=40) or "WebApp",
         "ua": "desktop" if ua == "desktop" else "mobile",
         "pinned": bool(pinned),
         "badge": clean_name[:2].upper(),
         "accent": "#00e5ff",
     }
     apps.insert(0, entry)
-    _write_json(WEBAPPS_FILE, apps, mode=0o644)
+    _write_json(WEBAPPS_FILE, apps, mode=0o600)
     return {"ok": True, "app": entry}
 
 
 def delete_webapp(webapp_id: str) -> Dict[str, Any]:
     apps = list_webapps()
     new_apps = [a for a in apps if a.get("id") != webapp_id]
-    _write_json(WEBAPPS_FILE, new_apps, mode=0o644)
+    _write_json(WEBAPPS_FILE, new_apps, mode=0o600)
     remove_webapp_shortcut(webapp_id)
     return {"ok": True}
 
 
 def create_webapp_shortcut(webapp_id: str) -> Dict[str, Any]:
-    """Create a Sailfish OS App Grid .desktop launcher for a WebApp (e.g. YouTube Music)."""
+    """Create a Sailfish OS App Grid .desktop launcher for a WebApp using safe slug-only Exec."""
+    safe_wid = str(webapp_id or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", safe_wid):
+        return {"ok": False, "error": "Invalid WebApp identifier"}
     apps = list_webapps()
-    target = next((a for a in apps if a.get("id") == webapp_id), None)
+    target = next((a for a in apps if a.get("id") == safe_wid), None)
     if not target:
         return {"ok": False, "error": "WebApp not found"}
     launcher = _find_engine_script("techweb-launch.sh")
     if not launcher:
         return {"ok": False, "error": "techweb-launch.sh missing"}
+    safe_name = _sanitize_desktop_text(target.get("name") or safe_wid, max_len=80) or safe_wid
+    safe_url = _sanitize_desktop_text(target.get("url") or "", max_len=300)
+    if not re.match(r"^https?://", safe_url, re.IGNORECASE):
+        return {"ok": False, "error": "Refused non-HTTP(S) WebApp URL"}
     APPS_DESKTOP_DIR.mkdir(parents=True, exist_ok=True)
-    desktop_path = APPS_DESKTOP_DIR / f"techweb-app-{webapp_id}.desktop"
+    desktop_path = APPS_DESKTOP_DIR / f"techweb-app-{safe_wid}.desktop"
     content = (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        f"Name={target['name']}\n"
-        f"Comment=Tech-Web App ({target['url']})\n"
+        f"Name={safe_name}\n"
+        f"Comment=Tech-Web App ({safe_url})\n"
         "Icon=harbour-tech-web\n"
-        f"Exec=/bin/bash \"{launcher}\" --webapp-id \"{webapp_id}\" --title \"{target['name']}\" --ua \"{target.get('ua', 'mobile')}\" --url \"{target['url']}\"\n"
+        f"Exec=/bin/sh \"{launcher}\" --webapp-id {safe_wid}\n"
         "Categories=Network;WebBrowser;\n\n"
         "[X-Sailjail]\n"
         "Sandboxing=Disabled\n"
@@ -1634,6 +1792,7 @@ def check_update(force: bool = True) -> None:
             html_url = str(data.get("html_url") or f"https://github.com/{repo}/releases")
             dl_url = ""
             sha_url = ""
+            sig_url = ""
             for asset in data.get("assets") or []:
                 name = str(asset.get("name") or "")
                 url = str(asset.get("browser_download_url") or "")
@@ -1641,6 +1800,8 @@ def check_update(force: bool = True) -> None:
                     dl_url = url
                 elif name.endswith(".tar.gz.sha256") and "Tech-Web" in name:
                     sha_url = url
+                elif (name.endswith(".tar.gz.sig") or name.endswith(".tar.gz.ed25519")) and "Tech-Web" in name:
+                    sig_url = url
 
             _save_check_timestamp(tag)
             has_upd, ch_switch = _evaluate_update(cur, tag, channel)
@@ -1654,6 +1815,7 @@ def check_update(force: bool = True) -> None:
                 "notes": notes,
                 "downloadUrl": dl_url,
                 "sha256Url": sha_url,
+                "sigUrl": sig_url,
                 "htmlUrl": html_url,
                 "channel": channel,
                 "repo": repo,
@@ -1693,29 +1855,140 @@ def check_update(force: bool = True) -> None:
     threading.Thread(target=_worker, daemon=True).start()
 
 
+OTA_SIGNING_PUBKEY_PATH = Path("/usr/share/harbour-tech-web/ota_signing_pub.pem")
+_MAX_OTA_EXTRACT_BYTES = 60 * 1024 * 1024
+_MAX_OTA_EXTRACT_FILES = 2000
+
+
+def _verify_ed25519_signature(data_path: Path, sig_path: Path, pubkey_path: Path) -> bool:
+    """Verify a raw 64-byte (or base64-encoded) Ed25519 signature over data_path using openssl."""
+    if not (data_path.is_file() and sig_path.is_file() and pubkey_path.is_file()):
+        return False
+    raw_sig = sig_path.read_bytes()
+    if len(raw_sig) != 64:
+        try:
+            decoded = base64.b64decode(raw_sig.strip(), validate=True)
+            if len(decoded) == 64:
+                raw_sig = decoded
+            else:
+                return False
+        except Exception:
+            return False
+    bin_sig = sig_path.with_suffix(".rawsig")
+    try:
+        bin_sig.write_bytes(raw_sig)
+        proc = subprocess.run(
+            [
+                "openssl", "pkeyutl", "-verify",
+                "-pubin", "-inkey", str(pubkey_path),
+                "-rawin", "-in", str(data_path),
+                "-sigfile", str(bin_sig),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+    finally:
+        try:
+            if bin_sig.exists():
+                bin_sig.unlink()
+        except OSError:
+            pass
+
+
+def _safe_extract_ota_tar(tar_path: Path, extract_dir: Path) -> None:
+    """Extract an OTA .tar.gz safely: regular files/dirs only, bounded size & count, normalized modes."""
+    root_real = extract_dir.resolve()
+    total_bytes = 0
+    file_count = 0
+    with tarfile.open(str(tar_path), "r:gz") as tf:
+        for member in tf.getmembers():
+            if not (member.isfile() or member.isdir()):
+                continue
+            file_count += 1
+            if file_count > _MAX_OTA_EXTRACT_FILES:
+                raise ValueError("Update archive exceeds maximum file count")
+            norm = os.path.normpath(member.name)
+            if norm in (".", "") or norm.startswith("..") or os.path.isabs(norm):
+                raise ValueError(f"Unsafe archive entry: {member.name}")
+            dst_path = (root_real / norm).resolve()
+            if dst_path != root_real and root_real not in dst_path.parents:
+                raise ValueError(f"Archive path traversal blocked: {member.name}")
+            if member.isdir():
+                dst_path.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.chmod(str(dst_path), 0o755)
+                except OSError:
+                    pass
+            else:
+                if member.size < 0 or (total_bytes + member.size) > _MAX_OTA_EXTRACT_BYTES:
+                    raise ValueError("Update archive exceeds maximum extracted size limit")
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                src_fh = tf.extractfile(member)
+                if src_fh is None:
+                    continue
+                with src_fh, dst_path.open("wb") as out_fh:
+                    while True:
+                        buf = src_fh.read(65536)
+                        if not buf:
+                            break
+                        total_bytes += len(buf)
+                        if total_bytes > _MAX_OTA_EXTRACT_BYTES:
+                            raise ValueError("Update archive exceeds maximum extracted size limit")
+                        out_fh.write(buf)
+                try:
+                    mode = 0o755 if (member.mode & 0o111) else 0o644
+                    os.chmod(str(dst_path), mode)
+                except OSError:
+                    pass
+
+
 def _download_streaming(url: str, dst: Path, max_bytes: int = 25 * 1024 * 1024) -> str:
     if not any(url.startswith(p) for p in ALLOWED_DL_PREFIXES):
         raise ValueError("Refused untrusted update download URL")
     h = hashlib.sha256()
     total = 0
     req = urllib.request.Request(url, headers={"User-Agent": f"Tech-Web/{get_current_version()}"})
-    with urllib.request.urlopen(req, timeout=30) as resp, dst.open("wb") as out:
-        while True:
-            chunk = resp.read(32768)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError("Update archive exceeds safety size limit")
-            h.update(chunk)
-            out.write(chunk)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        final_url = str(resp.geturl() or "")
+        if not any(final_url.startswith(p) for p in ALLOWED_DL_PREFIXES):
+            raise ValueError("Refused untrusted redirect target URL")
+        with dst.open("wb") as out:
+            while True:
+                chunk = resp.read(32768)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError("Update archive exceeds safety size limit")
+                h.update(chunk)
+                out.write(chunk)
     return h.hexdigest()
 
 
-def install_update(download_url: str, sha256_url: str = "", target_version: str = "") -> None:
+def _verify_ota_sha256_file(sha_path: Path, actual_sha: str) -> None:
+    """Fail-closed SHA-256 verification requiring a valid 64-hex digest and constant-time match."""
+    raw = sha_path.read_text(encoding="utf-8", errors="ignore").strip()
+    tokens = raw.split()
+    expected_sha = tokens[0].lower() if tokens else ""
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise ValueError("Invalid or malformed SHA-256 checksum file")
+    if not hmac.compare_digest(actual_sha.lower(), expected_sha):
+        raise ValueError("SHA-256 checksum mismatch!")
+
+
+def install_update(download_url: str, sha256_url: str = "", target_version: str = "", sig_url: str = "") -> None:
     def _worker() -> None:
         tmp_dir = USER_DATA_DIR / ".update_tmp"
         try:
+            # Fail-closed: refuse OTA updates without a trusted SHA-256 checksum URL
+            if not (sha256_url or "").strip():
+                raise ValueError("Refused update without SHA-256 checksum verification URL")
+
             _emit("updateInstallProgress", {"stageKey": "downloading"})
             if tmp_dir.exists():
                 shutil.rmtree(str(tmp_dir), ignore_errors=True)
@@ -1724,25 +1997,24 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
             tar_path = tmp_dir / "update.tar.gz"
             actual_sha = _download_streaming(download_url, tar_path)
 
-            if sha256_url:
-                _emit("updateInstallProgress", {"stageKey": "verifying"})
-                sha_path = tmp_dir / "update.sha256"
-                _download_streaming(sha256_url, sha_path, max_bytes=4096)
-                expected_sha = sha_path.read_text(encoding="utf-8", errors="ignore").strip().split()[0].lower()
-                if len(expected_sha) == 64 and actual_sha.lower() != expected_sha:
-                    raise ValueError("SHA-256 checksum mismatch!")
+            _emit("updateInstallProgress", {"stageKey": "verifying"})
+            sha_path = tmp_dir / "update.sha256"
+            _download_streaming(sha256_url, sha_path, max_bytes=4096)
+            _verify_ota_sha256_file(sha_path, actual_sha)
+
+            # Enforce Ed25519 signature verification whenever a pinned system public key is provisioned
+            if OTA_SIGNING_PUBKEY_PATH.is_file():
+                if not (sig_url or "").strip():
+                    raise ValueError("Missing Ed25519 signature for signed OTA release")
+                sig_path = tmp_dir / "update.tar.gz.sig"
+                _download_streaming(sig_url, sig_path, max_bytes=4096)
+                if not _verify_ed25519_signature(tar_path, sig_path, OTA_SIGNING_PUBKEY_PATH):
+                    raise ValueError("Invalid Ed25519 signature on update archive")
 
             _emit("updateInstallProgress", {"stageKey": "extracting"})
             extract_dir = tmp_dir / "extracted"
             extract_dir.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(str(tar_path), "r:gz") as tf:
-                for member in tf.getmembers():
-                    if member.islnk() or member.issym() or member.isdev():
-                        continue
-                    norm = os.path.normpath(member.name)
-                    if norm.startswith("..") or os.path.isabs(norm):
-                        raise ValueError(f"Unsafe archive entry: {member.name}")
-                    tf.extract(member, path=str(extract_dir))
+            _safe_extract_ota_tar(tar_path, extract_dir)
 
             src_root = extract_dir
             if not (src_root / "qml").is_dir():

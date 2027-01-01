@@ -38,25 +38,28 @@ URL_EXPLICIT="false"
 PROFILE_NAME="default"
 WEBAPP_ID=""
 TITLE="Tech-Web"
+TITLE_EXPLICIT="false"
 GPU_MODE="auto"
 SCALE_FACTOR=""
 UA_MODE="mobile"
 UA_EXPLICIT="false"
 WINDOW_W="1080"
 WINDOW_H="2340"
+ALLOW_UNSAFE_NO_SANDBOX="false"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --url)       URL="${2:-$URL}"; URL_EXPLICIT="true"; shift 2 ;;
-        --profile)   PROFILE_NAME="${2:-default}"; shift 2 ;;
-        --webapp-id) WEBAPP_ID="${2:-}"; shift 2 ;;
-        --title)     TITLE="${2:-Tech-Web}"; shift 2 ;;
-        --gpu)       GPU_MODE="${2:-auto}"; shift 2 ;;
-        --scale)     SCALE_FACTOR="${2:-}"; shift 2 ;;
-        --ua)        UA_MODE="${2:-mobile}"; UA_EXPLICIT="true"; shift 2 ;;
-        --width)     WINDOW_W="${2:-1080}"; shift 2 ;;
-        --height)    WINDOW_H="${2:-2340}"; shift 2 ;;
-        *)           shift ;;
+        --url)               URL="${2:-$URL}"; URL_EXPLICIT="true"; shift 2 ;;
+        --profile)           PROFILE_NAME="${2:-default}"; shift 2 ;;
+        --webapp-id)         WEBAPP_ID="${2:-}"; shift 2 ;;
+        --title)             TITLE="${2:-Tech-Web}"; TITLE_EXPLICIT="true"; shift 2 ;;
+        --gpu)               GPU_MODE="${2:-auto}"; shift 2 ;;
+        --scale)             SCALE_FACTOR="${2:-}"; shift 2 ;;
+        --ua)                UA_MODE="${2:-mobile}"; UA_EXPLICIT="true"; shift 2 ;;
+        --width)             WINDOW_W="${2:-1080}"; shift 2 ;;
+        --height)            WINDOW_H="${2:-2340}"; shift 2 ;;
+        --unsafe-no-sandbox) ALLOW_UNSAFE_NO_SANDBOX="true"; shift ;;
+        *)                   shift ;;
     esac
 done
 
@@ -122,9 +125,52 @@ print(f"SEARCH_HOME_URL={shlex.quote(home)}")
 print(f"UA_MODE={shlex.quote(ua_out)}")
 PY
 )"
-if [ -z "$URL" ]; then
-    URL="$SEARCH_HOME_URL"
+if [ -n "$WEBAPP_ID" ]; then
+    # Resolve WebApp title/URL/UA safely from webapps.json (avoids shell/.desktop interpolation in shortcuts)
+    eval "$(python3 - "${DATA_DIR}/webapps.json" "$WEBAPP_ID" "$URL" "$URL_EXPLICIT" "$TITLE" "$TITLE_EXPLICIT" "$UA_MODE" "$UA_EXPLICIT" << 'PY' 2>/dev/null || true
+import json, os, re, shlex, sys
+wfile, wid, cur_url, url_exp, cur_title, title_exp, cur_ua, ua_exp = sys.argv[1:9]
+safe_wid = re.sub(r"[^a-z0-9-]+", "", (wid or "").lower())
+out_url, out_url_exp = cur_url, url_exp
+out_title = cur_title
+out_ua, out_ua_exp = cur_ua, ua_exp
+if safe_wid and os.path.isfile(wfile):
+    try:
+        apps = json.load(open(wfile, "r", encoding="utf-8"))
+        if isinstance(apps, list):
+            entry = next((a for a in apps if isinstance(a, dict) and str(a.get("id") or "") == safe_wid), None)
+            if entry:
+                if url_exp != "true":
+                    u = str(entry.get("url") or "").strip()
+                    if re.match(r"^https?://", u, re.I):
+                        out_url = u
+                        out_url_exp = "true"
+                if title_exp != "true":
+                    t = re.sub(r"[\x00-\x1f\x7f]+", " ", str(entry.get("name") or "")).strip()
+                    if t:
+                        out_title = t
+                if ua_exp != "true":
+                    uam = str(entry.get("ua") or "").strip().lower()
+                    if uam in ("mobile", "desktop"):
+                        out_ua = uam
+                        out_ua_exp = "true"
+    except Exception:
+        pass
+print(f"WEBAPP_ID={shlex.quote(safe_wid)}")
+print(f"URL={shlex.quote(out_url)}")
+print(f"URL_EXPLICIT={shlex.quote(out_url_exp)}")
+print(f"TITLE={shlex.quote(out_title)}")
+print(f"UA_MODE={shlex.quote(out_ua)}")
+print(f"UA_EXPLICIT={shlex.quote(out_ua_exp)}")
+PY
+)"
 fi
+
+# Validate URL scheme strictly (http/https/about:blank only) to prevent argument or scheme injection
+case "$URL" in
+    http://*|https://*|about:blank) ;;
+    *) URL="$SEARCH_HOME_URL" ;;
+esac
 
 # Enforce active Parental Control profile (child mode cannot be bypassed via --profile or WebApp shortcuts)
 IS_CHILD_BOOL="false"
@@ -231,8 +277,12 @@ renderer_limit = 2 if ram_mb < 3500 else (3 if ram_mb < 6000 else 5)
 # V8 max-old-space-size is a ceiling (not pre-allocated); base on total RAM so heavy modern sites
 # never hit artificial 256 MB V8 OOM crashes when another app temporarily uses memory.
 js_heap = 512 if ram_mb < 3500 else (768 if ram_mb < 6000 else 1024)
-# Cap per-renderer raster threads so software compositing does not thrash big.LITTLE CPUs or RAM tiles
-raster_threads = 2 if (gpu == "software" or ram_mb < 6000) else 3
+# Scale per-renderer raster threads to CPU cores & RAM: give software compositing 4 threads on >=4 GB / 6+ core phones
+cpu_cnt = os.cpu_count() or 4
+if gpu == "software":
+    raster_threads = 4 if (ram_mb >= 4000 and cpu_cnt >= 6) else (3 if (ram_mb >= 3500 and cpu_cnt >= 4) else 2)
+else:
+    raster_threads = 2 if ram_mb < 6000 else 3
 disable_shm = False
 try:
     if not os.access("/dev/shm", os.W_OK):
@@ -326,6 +376,7 @@ SOCK_NAME="wayland-techweb-${SAFE_PROF}"
 HOST_XDG_RT="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PID_FILE="${DATA_DIR}/run-${SAFE_PROF}.pids"
 NS_FILE="${DATA_DIR}/run-${SAFE_PROF}.mntns"
+BRIDGE_INFO_FILE="${DATA_DIR}/bridge-${SAFE_PROF}.json"
 COMP_QML="${DATA_DIR}/comp-${SAFE_PROF}.qml"
 COMPOSITOR_PID=""
 COMP_WATCHER_PID=""
@@ -441,91 +492,41 @@ for pid in collect_targets():
 PY
 }
 
-# === Loopback Bridge Port & MV3 Control Extension Staging ===
-# Derives a deterministic loopback port per profile and stages the control extension with
-# runtime config, invalidating stale service worker caches when extension assets change.
-# Compute deterministic loopback HTTP bridge port per profile (no --remote-debugging-port)
-eval "$(python3 - "$SAFE_PROF" << 'PY'
-import hashlib, sys
-h = int(hashlib.md5(sys.argv[1].encode("utf-8")).hexdigest()[:4], 16)
-port = 19201 + (h % 350) * 2
-print(f"BRIDGE_PORT={port}")
-PY
-)"
-
+# === Single-Instance Session Reuse & Stale Cleanup ===
+# Raises an already-running compositor window using the profile's authenticated session file,
+# or cleans up orphaned PIDs, lock files, and Wayland sockets before starting fresh.
 IS_WEBAPP_BOOL="false"
 if [ -n "$WEBAPP_ID" ]; then
     IS_WEBAPP_BOOL="true"
 fi
 
-# Prepare per-profile MV3 control extension copy pointing to this profile's loopback bridge
 EXT_DIR="${DATA_DIR}/ext-${SAFE_PROF}"
-if [ -d "${SCRIPT_DIR}/techweb-control-ext" ]; then
-    rm -rf "$EXT_DIR"
-    mkdir -p "$EXT_DIR"
-    cp -r "${SCRIPT_DIR}/techweb-control-ext/"* "$EXT_DIR/"
-    printf 'const TECHWEB_BRIDGE_URL = "http://127.0.0.1:%s";\nconst TECHWEB_IS_CHILD = %s;\nconst TECHWEB_BLOCK_INTERNAL = %s;\nconst TECHWEB_HOME_URL = "%s";\nconst TECHWEB_VIEWPORT_MODE = "%s";\n' \
-        "$BRIDGE_PORT" "$IS_CHILD_BOOL" "$BLOCK_INTERNAL_BOOL" "$SEARCH_HOME_URL" "$UA_MODE" > "${EXT_DIR}/config.js"
-    # Keep MV3 manifest version in sync with VERSION and invalidate stale Service Worker ScriptCache
-    # whenever extension files change (never touches cookies, logins, bookmarks, or browsing history).
-    python3 - "${EXT_DIR}" "${SCRIPT_DIR}/../VERSION" "${USER_DATA_HOST}" << 'PY' 2>/dev/null || true
-import hashlib, json, os, re, shutil, sys
-ext_dir, ver_path, prof_dir = sys.argv[1:4]
-mf_path = os.path.join(ext_dir, "manifest.json")
-if os.path.isfile(mf_path):
-    data = json.load(open(mf_path, "r", encoding="utf-8"))
-    nums = [0, 2, 3, 0]
-    if os.path.isfile(ver_path):
-        found = re.findall(r"[0-9]+", open(ver_path, "r", encoding="utf-8").read())
-        for i in range(min(4, len(found))):
-            nums[i] = min(65535, int(found[i]))
-    data["version"] = ".".join(str(x) for x in nums)
-    json.dump(data, open(mf_path, "w", encoding="utf-8"), indent=2)
 
-h = hashlib.sha256()
-for fname in sorted(os.listdir(ext_dir)):
-    fpath = os.path.join(ext_dir, fname)
-    if os.path.isfile(fpath):
-        h.update(fname.encode("utf-8"))
-        h.update(open(fpath, "rb").read())
-sig = h.hexdigest()
-sig_file = os.path.join(prof_dir, ".techweb_ext_sig")
-prev = open(sig_file, "r", encoding="utf-8").read().strip() if os.path.isfile(sig_file) else ""
-if sig != prev:
-    sw_dir = os.path.join(prof_dir, "Default", "Service Worker")
-    for sub in ("ScriptCache", "Database"):
-        p = os.path.join(sw_dir, sub)
-        if os.path.isdir(p):
-            shutil.rmtree(p, ignore_errors=True)
-    with open(sig_file, "w", encoding="utf-8") as fh:
-        fh.write(sig + "\n")
-PY
-fi
-
-# === Single-Instance Session Reuse & Stale Cleanup ===
-# Raises an already-running compositor window without disrupting active sessions, or cleans up
-# orphaned PIDs, lock files, and Wayland sockets before starting fresh.
-# If this profile is ALREADY alive, NEVER kill an active session (e.g. mid-login / 2FA screen)!
-# Reuse the running window: raise it, and only navigate if user explicitly opened a new URL in Browser mode.
 if [ -f "$PID_FILE" ]; then
     ALIVE_COMP="$(sed -n '2p' "$PID_FILE" 2>/dev/null || true)"
-    if [ -n "$ALIVE_COMP" ] && kill -0 "$ALIVE_COMP" 2>/dev/null && [ -S "${HOST_XDG_RT}/${SOCK_NAME}" ]; then
-        REUSED="$(python3 - "$BRIDGE_PORT" "$URL" "$IS_WEBAPP_BOOL" "$URL_EXPLICIT" << 'PY'
+    if [ -n "$ALIVE_COMP" ] && kill -0 "$ALIVE_COMP" 2>/dev/null && [ -S "${HOST_XDG_RT}/${SOCK_NAME}" ] && [ -f "$BRIDGE_INFO_FILE" ]; then
+        REUSED="$(python3 - "$BRIDGE_INFO_FILE" "$URL" "$IS_WEBAPP_BOOL" "$URL_EXPLICIT" << 'PY'
 import json, sys, urllib.request
-bport, url, is_wa, url_explicit = int(sys.argv[1]), sys.argv[2], sys.argv[3] == "true", sys.argv[4] == "true"
-base = f"http://127.0.0.1:{bport}"
+info_path, url, is_wa, url_explicit = sys.argv[1], sys.argv[2], sys.argv[3] == "true", sys.argv[4] == "true"
 try:
-    st = json.loads(urllib.request.urlopen(f"{base}/state", timeout=1.5).read().decode())
+    info = json.load(open(info_path, "r", encoding="utf-8"))
+    bport = int(info.get("port") or 0)
+    token = str(info.get("qmlToken") or "")
+    if bport <= 0 or not token:
+        print("DEAD")
+        sys.exit(0)
+    base = f"http://127.0.0.1:{bport}"
+    hdrs = {"X-TechWeb-Token": token, "Content-Type": "application/json"}
+    req_st = urllib.request.Request(f"{base}/state", headers={"X-TechWeb-Token": token}, method="GET")
+    st = json.loads(urllib.request.urlopen(req_st, timeout=1.5).read().decode())
     if not st.get("ok"):
         print("DEAD")
         sys.exit(0)
-    # Ask compositor to bring live window to front
-    req = urllib.request.Request(f"{base}/raise", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+    req = urllib.request.Request(f"{base}/raise", data=b"{}", headers=hdrs, method="POST")
     urllib.request.urlopen(req, timeout=1.5).read()
-    # Only navigate if caller explicitly passed a URL (or launched a WebApp tile); tapping Tech-Web icon just raises!
     cur = str(st.get("url") or "")
     if url_explicit and url and (is_wa or url.rstrip("/") != cur.rstrip("/")):
-        req2 = urllib.request.Request(f"{base}/open-app", data=json.dumps({"url": url}).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        req2 = urllib.request.Request(f"{base}/open-app", data=json.dumps({"url": url}).encode(), headers=hdrs, method="POST")
         urllib.request.urlopen(req2, timeout=1.5).read()
     print("REUSED")
 except Exception:
@@ -551,14 +552,14 @@ PY
             kill -9 "$old_pid" 2>/dev/null || true
         fi
     done < "$PID_FILE"
-    rm -f "$PID_FILE" "$NS_FILE"
+    rm -f "$PID_FILE" "$NS_FILE" "$BRIDGE_INFO_FILE"
 fi
 rm -f "${USER_DATA_HOST}/SingletonLock" "${USER_DATA_HOST}/SingletonCookie" "${USER_DATA_HOST}/SingletonSocket" 2>/dev/null || true
-rm -f "${HOST_XDG_RT}/${SOCK_NAME}" "${HOST_XDG_RT}/${SOCK_NAME}.lock" 2>/dev/null || true
+rm -f "${HOST_XDG_RT}/${SOCK_NAME}" "${HOST_XDG_RT}/${SOCK_NAME}.lock" "$BRIDGE_INFO_FILE" 2>/dev/null || true
 
-# === Signal Cleanup, Control Bridge & Wayland Compositor Startup ===
-# Registers exit traps, launches techweb-control-bridge.py, and spawns the patched Qt 5.15
-# Wayland compositor while waiting for its socket to become ready.
+# === Signal Cleanup, Authenticated Control Bridge, Extension Staging & Compositor Startup ===
+# Generates per-session 256-bit QML/Extension tokens, binds an ephemeral loopback port,
+# stages the read-only MV3 extension config, and launches the patched Qt 5.15 Wayland compositor.
 cleanup() {
     [ "$CLEANUP_DONE" = "1" ] && return 0
     CLEANUP_DONE=1
@@ -575,39 +576,101 @@ cleanup() {
     fi
     rm -f "$COMP_PID_TMP" 2>/dev/null || true
     if [ -f "$PID_FILE" ] && grep -qx "$$" "$PID_FILE" 2>/dev/null; then
-        rm -f "$PID_FILE" "$NS_FILE" "${HOST_XDG_RT}/${SOCK_NAME}" "${HOST_XDG_RT}/${SOCK_NAME}.lock" 2>/dev/null || true
+        rm -f "$PID_FILE" "$NS_FILE" "$BRIDGE_INFO_FILE" "${HOST_XDG_RT}/${SOCK_NAME}" "${HOST_XDG_RT}/${SOCK_NAME}.lock" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 0' INT TERM HUP
 
-# Start local loopback HTTP control bridge for touch bottom bar, tabs & keyboard input (no CDP!)
-if [ -f "${SCRIPT_DIR}/techweb-control-bridge.py" ]; then
-    # Clear any orphaned bridge still holding this profile's port after an abnormal shutdown
-    python3 - "$BRIDGE_PORT" << 'PY' 2>/dev/null || true
-import os, signal, sys
-port = sys.argv[1]
-me = os.getpid()
-for entry in os.listdir("/proc"):
-    if not entry.isdigit():
-        continue
-    pid = int(entry)
-    if pid == me:
-        continue
-    try:
-        args = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "ignore").split("\0")
-    except Exception:
-        continue
-    if any("techweb-control-bridge.py" in a for a in args) and port in args:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except Exception:
-            pass
+eval "$(python3 - << 'PY'
+import secrets, shlex
+print(f"BRIDGE_QML_TOKEN={shlex.quote(secrets.token_urlsafe(32))}")
+print(f"BRIDGE_EXT_TOKEN={shlex.quote(secrets.token_urlsafe(32))}")
 PY
+)"
+
+BRIDGE_PORT="0"
+# Start authenticated local loopback HTTP control bridge on an OS-assigned ephemeral port (no CDP!)
+if [ -f "${SCRIPT_DIR}/techweb-control-bridge.py" ]; then
+    TECHWEB_QML_TOKEN="$BRIDGE_QML_TOKEN" \
+    TECHWEB_EXT_TOKEN="$BRIDGE_EXT_TOKEN" \
+    TECHWEB_BRIDGE_INFO_FILE="$BRIDGE_INFO_FILE" \
     XDG_RUNTIME_DIR="${HOST_XDG_RT}" \
     DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${HOST_XDG_RT}/dbus/user_bus_socket}" \
-        python3 "${SCRIPT_DIR}/techweb-control-bridge.py" "$BRIDGE_PORT" "$URL" "$TITLE" "$PROFILE_NAME" >>"$LOG_FILE" 2>&1 &
+        python3 "${SCRIPT_DIR}/techweb-control-bridge.py" "0" "$URL" "$TITLE" "$PROFILE_NAME" >>"$LOG_FILE" 2>&1 &
     BRIDGE_PID=$!
+
+    # Wait up to 4s for bridge to bind its ephemeral port and write 0600 session metadata
+    i=0
+    while [ "$i" -lt 80 ]; do
+        if [ -s "$BRIDGE_INFO_FILE" ]; then
+            BRIDGE_PORT="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("port", 0)))' "$BRIDGE_INFO_FILE" 2>/dev/null || echo 0)"
+            if [ "${BRIDGE_PORT:-0}" -gt 0 ]; then
+                break
+            fi
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
+fi
+
+# Prepare per-profile MV3 control extension copy pointing to this session's ephemeral bridge + scoped EXT token
+if [ -d "${SCRIPT_DIR}/techweb-control-ext" ]; then
+    rm -rf "$EXT_DIR"
+    mkdir -p "$EXT_DIR/_metadata"
+    chmod 0700 "$EXT_DIR" 2>/dev/null || true
+    cp -r "${SCRIPT_DIR}/techweb-control-ext/"* "$EXT_DIR/"
+    python3 - "${EXT_DIR}/config.json" "$BRIDGE_PORT" "$BRIDGE_EXT_TOKEN" "$IS_CHILD_BOOL" "$BLOCK_INTERNAL_BOOL" "$SEARCH_HOME_URL" "$UA_MODE" << 'PY'
+import json, os, sys
+dst, bport, ext_tok, is_child, block_int, home_url, ua_mode = sys.argv[1:8]
+payload = {
+    "TECHWEB_BRIDGE_URL": f"http://127.0.0.1:{int(bport)}",
+    "TECHWEB_BRIDGE_TOKEN": ext_tok,
+    "TECHWEB_IS_CHILD": is_child == "true",
+    "TECHWEB_BLOCK_INTERNAL": block_int == "true",
+    "TECHWEB_HOME_URL": home_url,
+    "TECHWEB_VIEWPORT_MODE": ua_mode,
+}
+fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, separators=(",", ":"))
+PY
+    # Keep MV3 manifest version in sync with VERSION and invalidate stale Service Worker ScriptCache
+    # whenever extension JS/JSON code changes (config.json is loaded dynamically via fetch with no-store).
+    python3 - "${EXT_DIR}" "${SCRIPT_DIR}/../VERSION" "${USER_DATA_HOST}" << 'PY' 2>/dev/null || true
+import hashlib, json, os, re, shutil, sys
+ext_dir, ver_path, prof_dir = sys.argv[1:4]
+mf_path = os.path.join(ext_dir, "manifest.json")
+if os.path.isfile(mf_path):
+    data = json.load(open(mf_path, "r", encoding="utf-8"))
+    nums = [0, 2, 3, 0]
+    if os.path.isfile(ver_path):
+        found = re.findall(r"[0-9]+", open(ver_path, "r", encoding="utf-8").read())
+        for i in range(min(4, len(found))):
+            nums[i] = min(65535, int(found[i]))
+    data["version"] = ".".join(str(x) for x in nums)
+    json.dump(data, open(mf_path, "w", encoding="utf-8"), indent=2)
+
+h = hashlib.sha256()
+for fname in sorted(os.listdir(ext_dir)):
+    if fname == "config.json":
+        continue
+    fpath = os.path.join(ext_dir, fname)
+    if os.path.isfile(fpath):
+        h.update(fname.encode("utf-8"))
+        h.update(open(fpath, "rb").read())
+sig = h.hexdigest()
+sig_file = os.path.join(prof_dir, ".techweb_ext_sig")
+prev = open(sig_file, "r", encoding="utf-8").read().strip() if os.path.isfile(sig_file) else ""
+if sig != prev:
+    sw_dir = os.path.join(prof_dir, "Default", "Service Worker")
+    for sub in ("ScriptCache", "Database"):
+        p = os.path.join(sw_dir, sub)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+    with open(sig_file, "w", encoding="utf-8") as fh:
+        fh.write(sig + "\n")
+PY
 fi
 
 QML_VIEW_BIN="/opt/qt5/bin/qmlscene"
@@ -616,21 +679,23 @@ if [ -x /usr/bin/harbour-tech-web-view ]; then
 fi
 
 if [ -x "$QML_VIEW_BIN" ] && [ -f "${SCRIPT_DIR}/techweb-compositor.qml" ]; then
-    python3 - "${SCRIPT_DIR}/techweb-compositor.qml" "$COMP_QML" "$SOCK_NAME" "$RESOLVED_UI_SCALE" "$RESOLVED_RENDER_SCALE" "$BRIDGE_PORT" "false" "$TITLE" "$URL" "$IS_CHILD_BOOL" "$RESOLVED_UI_LANG" "$UA_MODE" << 'PY'
-import json, re, sys
-src, dst, sock, scale, rscale, bport, is_wa, title, url, is_child, ui_lang, ua_mode = sys.argv[1:13]
+    python3 - "${SCRIPT_DIR}/techweb-compositor.qml" "$COMP_QML" "$SOCK_NAME" "$RESOLVED_UI_SCALE" "$RESOLVED_RENDER_SCALE" "$BRIDGE_PORT" "$BRIDGE_QML_TOKEN" "false" "$TITLE" "$URL" "$IS_CHILD_BOOL" "$RESOLVED_UI_LANG" "$UA_MODE" << 'PY'
+import json, os, re, sys
+src, dst, sock, scale, rscale, bport, qml_tok, is_wa, title, url, is_child, ui_lang, ua_mode = sys.argv[1:14]
 txt = open(src, "r", encoding="utf-8").read()
 txt = txt.replace('socketName: "wayland-techweb"', f'socketName: {json.dumps(sock)}')
 txt = txt.replace('property int uiScale: 3', f'property int uiScale: {int(scale)}')
 txt = txt.replace('property int renderScale: 2', f'property int renderScale: {int(rscale)}')
 txt = txt.replace('property int bridgePort: 19222', f'property int bridgePort: {int(bport)}')
+txt = txt.replace('property string bridgeToken: ""', f'property string bridgeToken: {json.dumps(qml_tok)}')
 txt = txt.replace('property bool isWebApp: false', f'property bool isWebApp: {is_wa}')
 txt = txt.replace('property bool isChildProfile: false', f'property bool isChildProfile: {is_child}')
 txt = txt.replace('property string uiLang: "en"', f'property string uiLang: {json.dumps(ui_lang or "en")}')
 txt = txt.replace('property string viewportMode: "mobile"', f'property string viewportMode: {json.dumps(ua_mode or "mobile")}')
 txt = txt.replace('property string initialTitle: "Tech-Web"', f'property string initialTitle: {json.dumps(title or "Tech-Web")}')
 txt = re.sub(r'property string initialUrl: "[^"]*"', f'property string initialUrl: {json.dumps(url)}', txt, count=1)
-with open(dst, "w", encoding="utf-8") as f:
+fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
     f.write(txt)
 PY
 
@@ -693,12 +758,17 @@ run_chromium_once() {
         USE_PIVOT=1
     fi
 
+    AUTOPLAY_POLICY="document-user-activation-required"
+    if [ "$IS_WEBAPP_BOOL" = "true" ]; then
+        AUTOPLAY_POLICY="no-user-gesture-required"
+    fi
+
     set -- \
         "--ozone-platform=wayland" \
         "--lang=${RESOLVED_BCP47}" \
         "--accept-lang=${RESOLVED_ACCEPT_LANGS}" \
         "--enable-features=UseOzonePlatform,OverlayScrollbar,MediaSessionService,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading" \
-        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,OnDeviceModel,SitePerProcess,IsolateOrigins,AutofillServerCommunication" \
+        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,OnDeviceModel,AutofillServerCommunication" \
         "--disable-background-networking" \
         "--disable-component-update" \
         "--disable-domain-reliability" \
@@ -716,7 +786,7 @@ run_chromium_once() {
         "--disable-session-crashed-bubble" \
         "--hide-crash-restore-bubble" \
         "--disable-notifications" \
-        "--autoplay-policy=no-user-gesture-required" \
+        "--autoplay-policy=${AUTOPLAY_POLICY}" \
         "--renderer-process-limit=${RENDERER_LIMIT}" \
         "--js-flags=--max-old-space-size=${JS_HEAP_MB}" \
         "--user-agent=${ua_str}" \
@@ -727,8 +797,14 @@ run_chromium_once() {
     fi
 
     if [ "$USE_PIVOT" -ne 1 ]; then
-        # Fallback only for kernels/environments without pivot_root
-        set -- "$@" "--no-sandbox"
+        if [ "$ALLOW_UNSAFE_NO_SANDBOX" = "true" ]; then
+            echo "WARNING: pivot_root unavailable; launching with explicit --unsafe-no-sandbox." >>"$LOG_FILE"
+            set -- "$@" "--no-sandbox"
+        else
+            echo "ERROR: pivot_root is required to run Chromium sandboxed (pass --unsafe-no-sandbox only for debugging)." >&2
+            echo "ERROR: pivot_root missing; refusing silent --no-sandbox fallback." >>"$LOG_FILE"
+            return 3
+        fi
     fi
 
     if [ -f "${EXT_DIR}/manifest.json" ]; then
@@ -762,12 +838,18 @@ run_chromium_once() {
     # (chrome.tabs.create / target="_blank") stay inside one edge-to-edge mobile viewport
     # with zero desktop tab strip, zero URL/bookmarks bar, zero min/max/close buttons,
     # and without triggering Chromium's "Press Esc to exit full screen" banner.
-    set -- "$@" "--kiosk" "${URL}"
+    set -- "$@" "--kiosk" "--" "${URL}"
 
     target_sock="${SOCK_NAME}"
-    if [ ! -S "${HOST_XDG_RT}/${SOCK_NAME}" ]; then
-        # Direct host socket fallback
+    target_sock_host="${HOST_XDG_RT}/${SOCK_NAME}"
+    if [ ! -S "$target_sock_host" ]; then
+        # Direct host socket fallback (mount ONLY the single socket file, never all of /run/display)
         target_sock="wayland-0"
+        if [ -S "${HOST_XDG_RT}/wayland-0" ]; then
+            target_sock_host="${HOST_XDG_RT}/wayland-0"
+        elif [ -S "/run/display/wayland-0" ]; then
+            target_sock_host="/run/display/wayland-0"
+        fi
     fi
 
     # Sync Chromium profile Accept-Language, Mobile default zoom (1.30x ~= 385 CSS px), and site permissions
@@ -880,35 +962,44 @@ PY
     unshare ${UNSHARE_RUN_ARGS} /bin/sh -c '
         set -e
         PATH=/usr/sbin:/sbin:/usr/bin:/bin
-        ROOTFS="$1"; HOST_RT="$2"; PROF="$3"; SOCK="$4"; EXT="$5"; PIVOT="$6"; WV="$7"; LOC_POSIX="$8"; LOC_ENV="$9"; shift 9
+        ROOTFS="$1"; HOST_RT="$2"; PROF="$3"; SOCK="$4"; SOCK_HOST="$5"; EXT="$6"; PIVOT="$7"; WV="$8"; LOC_POSIX="$9"; LOC_ENV="${10}"; shift 10
         mount --make-rprivate / 2>/dev/null || true
-        mkdir -p "$ROOTFS/oldroot" "$ROOTFS/techweb-profile" "$ROOTFS/techweb-ext" "$ROOTFS/run/techweb-rt" "$ROOTFS/run/pulse"
+        mkdir -p "$ROOTFS/oldroot" "$ROOTFS/techweb-profile" "$ROOTFS/techweb-ext" "$ROOTFS/run/techweb-rt" "$ROOTFS/run/techweb-rt/pulse" "$ROOTFS/tmp"
         if [ "$PIVOT" = "1" ]; then
             mount --bind "$ROOTFS" "$ROOTFS"
         fi
         mount --rbind /proc "$ROOTFS/proc" 2>/dev/null || mount -t proc proc "$ROOTFS/proc" || true
         mount --rbind /sys "$ROOTFS/sys" 2>/dev/null || true
         mount --rbind /dev "$ROOTFS/dev" 2>/dev/null || true
-        if [ -d /tmp ]; then
-            mount --bind /tmp "$ROOTFS/tmp" 2>/dev/null || true
-        fi
+        # Isolated per-container tmpfs instead of host /tmp
+        mount -t tmpfs -o nodev,nosuid,size=128m tmpfs "$ROOTFS/tmp" 2>/dev/null || chmod 1777 "$ROOTFS/tmp" 2>/dev/null || true
         mount --bind "$PROF" "$ROOTFS/techweb-profile"
         if [ -d "$EXT" ]; then
             mount --bind "$EXT" "$ROOTFS/techweb-ext"
+            mount -o remount,bind,ro "$ROOTFS/techweb-ext" 2>/dev/null || true
+            # Allow Chromium DNR to write its compiled flatbuffer index ONLY under _metadata (noexec tmpfs),
+            # keeping all extension JS/JSON/CSS files strictly read-only (EROFS).
+            if [ -d "$ROOTFS/techweb-ext/_metadata" ]; then
+                mount -t tmpfs -o mode=0700,nodev,nosuid,noexec,size=4m tmpfs "$ROOTFS/techweb-ext/_metadata" 2>/dev/null || true
+            fi
         fi
         if [ -n "$WV" ] && [ -d "$WV" ]; then
             mkdir -p "$ROOTFS/usr/lib/chromium/WidevineCdm"
             mount --bind "$WV" "$ROOTFS/usr/lib/chromium/WidevineCdm"
             mount -o remount,bind,ro "$ROOTFS/usr/lib/chromium/WidevineCdm" 2>/dev/null || true
         fi
-        mount --bind "$HOST_RT" "$ROOTFS/run/techweb-rt"
-        if [ -d /run/display ]; then
-            mkdir -p "$ROOTFS/run/display"
-            mount --bind /run/display "$ROOTFS/run/display" 2>/dev/null || true
+        # Minimal isolated runtime dir: bind-mount ONLY the single Wayland & PulseAudio sockets
+        # (never expose host D-Bus, /run/display, or unrelated $XDG_RUNTIME_DIR sockets);
+        # 128m tmpfs ensures HiDPI Wayland wl_shm framebuffers never hit ENOSPC.
+        mount -t tmpfs -o mode=0700,nodev,nosuid,noexec,size=128m tmpfs "$ROOTFS/run/techweb-rt" 2>/dev/null || chmod 0700 "$ROOTFS/run/techweb-rt" 2>/dev/null || true
+        mkdir -p "$ROOTFS/run/techweb-rt/pulse"
+        if [ -S "$SOCK_HOST" ]; then
+            : > "$ROOTFS/run/techweb-rt/$SOCK"
+            mount --bind "$SOCK_HOST" "$ROOTFS/run/techweb-rt/$SOCK"
         fi
-        if [ -d /run/dbus ]; then
-            mkdir -p "$ROOTFS/run/dbus"
-            mount --bind /run/dbus "$ROOTFS/run/dbus" 2>/dev/null || true
+        if [ -S "$HOST_RT/pulse/native" ]; then
+            : > "$ROOTFS/run/techweb-rt/pulse/native"
+            mount --bind "$HOST_RT/pulse/native" "$ROOTFS/run/techweb-rt/pulse/native" 2>/dev/null || true
         fi
         CHROMIUM_BIN="/usr/lib/chromium/chromium"
         [ -x "$ROOTFS$CHROMIUM_BIN" ] || CHROMIUM_BIN="/usr/bin/chromium"
@@ -923,7 +1014,6 @@ PY
                 FONTCONFIG_FILE=/etc/fonts/fonts.conf \
                 XDG_RUNTIME_DIR=/run/techweb-rt \
                 WAYLAND_DISPLAY="$SOCK" \
-                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/techweb-rt/dbus/user_bus_socket" \
                 PULSE_SERVER="unix:/run/techweb-rt/pulse/native" \
                 LANG="$LOC_POSIX" \
                 LC_MESSAGES="$LOC_POSIX" \
@@ -937,14 +1027,13 @@ PY
                 FONTCONFIG_FILE=/etc/fonts/fonts.conf \
                 XDG_RUNTIME_DIR=/run/techweb-rt \
                 WAYLAND_DISPLAY="$SOCK" \
-                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/techweb-rt/dbus/user_bus_socket" \
                 PULSE_SERVER="unix:/run/techweb-rt/pulse/native" \
                 LANG="$LOC_POSIX" \
                 LC_MESSAGES="$LOC_POSIX" \
                 LANGUAGE="$LOC_ENV" \
                 "$CHROMIUM_BIN" "$@"
         fi
-    ' _ "$ROOTFS" "$HOST_XDG_RT" "$USER_DATA_HOST" "$target_sock" "$EXT_DIR" "$USE_PIVOT" "$WIDEVINE_MOUNT_HOST" "$RESOLVED_POSIX_LOCALE" "$RESOLVED_LANGUAGE_ENV" "$@" >>"$LOG_FILE" 2>&1 &
+    ' _ "$ROOTFS" "$HOST_XDG_RT" "$USER_DATA_HOST" "$target_sock" "$target_sock_host" "$EXT_DIR" "$USE_PIVOT" "$WIDEVINE_MOUNT_HOST" "$RESOLVED_POSIX_LOCALE" "$RESOLVED_LANGUAGE_ENV" "$@" >>"$LOG_FILE" 2>&1 &
     CHROME_PID=$!
     printf "%s\n" "$CHROME_PID" >> "$PID_FILE"
     rm -f "$NS_FILE"

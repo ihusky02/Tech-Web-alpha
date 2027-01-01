@@ -16,6 +16,7 @@ WaylandCompositor {
     property int uiScale: 3
     property int renderScale: 2
     property int bridgePort: 19222
+    property string bridgeToken: ""
     property bool isWebApp: false
     property bool isChildProfile: false
     property string uiLang: "en"
@@ -128,6 +129,9 @@ WaylandCompositor {
         var xhr = new XMLHttpRequest()
         xhr.open(method, "http://127.0.0.1:" + bridgePort + path, true)
         xhr.setRequestHeader("Content-Type", "application/json")
+        if (bridgeToken && bridgeToken.length > 0) {
+            xhr.setRequestHeader("X-TechWeb-Token", bridgeToken)
+        }
         xhr.onreadystatechange = function() {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 if (cb) {
@@ -218,6 +222,9 @@ WaylandCompositor {
         if (bridgePort <= 0) return
         var xhr = new XMLHttpRequest()
         xhr.open("GET", "http://127.0.0.1:" + bridgePort + "/ui/events?since=" + compositor.lastUiVer, true)
+        if (bridgeToken && bridgeToken.length > 0) {
+            xhr.setRequestHeader("X-TechWeb-Token", bridgeToken)
+        }
         xhr.onreadystatechange = function() {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 if (xhr.status === 200) {

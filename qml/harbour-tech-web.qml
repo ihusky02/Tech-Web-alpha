@@ -104,11 +104,21 @@ ApplicationWindow {
     property string latestNotes: ""
     property string latestDownloadUrl: ""
     property string latestSha256Url: ""
+    property string latestSigUrl: ""
     property string latestHtmlUrl: "https://github.com/ihusky02/Tech-Web/releases"
     property bool updateChecking: false
     property bool updateInstalling: false
     property string updateStatusText: ""
     property bool updateInstalledNeedsRestart: false
+
+    // Chromium Engine Security Update / Debian 13 (trixie) state
+    property string engineSuite: ""
+    property string enginePkgVersion: ""
+    property bool engineNeedsMigration: false
+    property bool engineUpdateChecking: false
+    property bool engineUpdateAvailable: false
+    property string engineCandidatePkg: ""
+    property string engineUpdateStatusText: ""
 
     signal dataRefreshed()
     signal toastMessage(string text)
@@ -183,14 +193,39 @@ ApplicationWindow {
                 if (res && res.ok) {
                     appWindow.engineInstalled = true
                     appWindow.engineVersion = res.version || "Chromium"
+                    if (res.suite) appWindow.engineSuite = res.suite
+                    if (res.pkgVersion) appWindow.enginePkgVersion = res.pkgVersion
+                    appWindow.engineNeedsMigration = (appWindow.engineSuite && appWindow.engineSuite !== "trixie")
+                    appWindow.engineUpdateAvailable = false
                     appWindow.engineSizeMb = res.sizeMb || 0
                     appWindow.engineProgressText = ""
+                    appWindow.engineUpdateStatusText = "Silnik zaktualizowany: " + appWindow.engineVersion
                     appWindow.toastMessage(appWindow.trFmt("engine_ready", { ver: appWindow.engineVersion }))
                 } else {
                     appWindow.engineProgressText = (res && res.error) ? res.error : "Install failed"
+                    appWindow.engineUpdateStatusText = appWindow.engineProgressText
                     appWindow.toastMessage(appWindow.engineProgressText)
                 }
                 appWindow.dataRefreshed()
+            })
+
+            setHandler("engineUpdateCheckFinished", function(res) {
+                appWindow.engineUpdateChecking = false
+                if (!res) return
+                if (res.suite) appWindow.engineSuite = res.suite
+                if (res.installedPkg) appWindow.enginePkgVersion = res.installedPkg
+                appWindow.engineNeedsMigration = !!res.needsSuiteMigration
+                appWindow.engineUpdateAvailable = !!res.updateAvailable
+                appWindow.engineCandidatePkg = res.candidatePkg || ""
+                if (!res.ok) {
+                    appWindow.engineUpdateStatusText = "Błąd sprawdzania silnika: " + (res.error || "sieć")
+                } else if (res.needsSuiteMigration) {
+                    appWindow.engineUpdateStatusText = "Dostępna migracja Debian " + (res.suite || "bookworm") + " → Debian 13 (trixie) z poprawkami bezpieczeństwa Chromium" + (res.candidatePkg ? " (" + res.candidatePkg + ")" : "")
+                } else if (res.updateAvailable) {
+                    appWindow.engineUpdateStatusText = "Dostępna aktualizacja bezpieczeństwa Chromium: " + res.candidatePkg
+                } else {
+                    appWindow.engineUpdateStatusText = "Silnik Chromium jest aktualny (" + (res.installedPkg || appWindow.engineVersion) + ", Debian " + (res.suite || "trixie") + ")"
+                }
             })
 
             setHandler("drmInstallProgress", function(p) {
@@ -229,6 +264,7 @@ ApplicationWindow {
                 appWindow.latestNotes = res.notes || ""
                 appWindow.latestDownloadUrl = res.downloadUrl || ""
                 appWindow.latestSha256Url = res.sha256Url || ""
+                appWindow.latestSigUrl = res.sigUrl || ""
                 if (res.htmlUrl) appWindow.latestHtmlUrl = res.htmlUrl
                 if (!res.ok) {
                     appWindow.updateStatusText = appWindow.trFmt("update_check_failed", { err: res.error || "network" })
@@ -312,6 +348,9 @@ ApplicationWindow {
             appWindow.engineInstalled = !!st.installed
             appWindow.engineInstalling = !!st.installing
             appWindow.engineVersion = st.version || ""
+            appWindow.engineSuite = st.suite || ""
+            appWindow.enginePkgVersion = st.pkgVersion || ""
+            appWindow.engineNeedsMigration = !!st.needsSuiteMigration
             appWindow.engineSizeMb = st.sizeMb || 0
             appWindow.dataRefreshed()
         })
@@ -415,7 +454,7 @@ ApplicationWindow {
         if (updateInstalling || !latestDownloadUrl) return
         updateInstalling = true
         updateStatusText = tr("starting_download")
-        callBackend("install_update", [latestDownloadUrl, latestSha256Url, latestVersion])
+        callBackend("install_update", [latestDownloadUrl, latestSha256Url, latestVersion, latestSigUrl])
     }
 
     Component.onCompleted: py.ensureLoaded()

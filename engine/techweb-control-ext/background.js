@@ -2,21 +2,53 @@
 // Manifest V3 service worker for Tech-Web's built-in control extension.
 // Bridges tab navigation, mobile/desktop viewport headers, TikTok app-trap redirects,
 // Child profile guards, sensor queries, and Maliit text commands with techweb-control-bridge.py.
-importScripts("config.js");
-
 // === Bridge Configuration, Viewport Constants & DNR Header Sync ===
-// Configures loopback bridge URL, mobile/desktop UA and zoom rules, and TikTok web-UI overrides.
-const BRIDGE = (typeof TECHWEB_BRIDGE_URL === "string" && TECHWEB_BRIDGE_URL)
-  ? TECHWEB_BRIDGE_URL
-  : "http://127.0.0.1:19223";
-const IS_CHILD = (typeof TECHWEB_IS_CHILD === "boolean") ? TECHWEB_IS_CHILD : false;
-const BLOCK_INTERNAL = (typeof TECHWEB_BLOCK_INTERNAL === "boolean") ? TECHWEB_BLOCK_INTERNAL : true;
-const HOME_URL = (typeof TECHWEB_HOME_URL === "string" && TECHWEB_HOME_URL)
-  ? TECHWEB_HOME_URL
-  : "https://www.google.com";
-let currentViewportMode = (typeof TECHWEB_VIEWPORT_MODE === "string" && TECHWEB_VIEWPORT_MODE === "desktop")
-  ? "desktop"
-  : "mobile";
+// Loads per-session ephemeral bridge URL and scoped token dynamically from config.json
+// (bypassing MV3 Service Worker ScriptCache so every launch picks up fresh credentials).
+let BRIDGE = "";
+let BRIDGE_TOKEN = "";
+let IS_CHILD = false;
+let BLOCK_INTERNAL = true;
+let HOME_URL = "https://www.google.com";
+let currentViewportMode = "mobile";
+let _configLoadedPromise = null;
+
+function ensureConfigLoaded() {
+  if (_configLoadedPromise) return _configLoadedPromise;
+  _configLoadedPromise = (async () => {
+    try {
+      const resp = await fetch(chrome.runtime.getURL("config.json"), { cache: "no-store" });
+      if (resp && resp.ok) {
+        const cfg = await resp.json();
+        if (cfg && typeof cfg === "object") {
+          const bUrl = cfg.TECHWEB_BRIDGE_URL || cfg.bridgeUrl;
+          const bTok = cfg.TECHWEB_BRIDGE_TOKEN || cfg.bridgeToken;
+          const isCh = (typeof cfg.TECHWEB_IS_CHILD === "boolean") ? cfg.TECHWEB_IS_CHILD : cfg.isChild;
+          const blkInt = (typeof cfg.TECHWEB_BLOCK_INTERNAL === "boolean") ? cfg.TECHWEB_BLOCK_INTERNAL : cfg.blockInternal;
+          const hUrl = cfg.TECHWEB_HOME_URL || cfg.homeUrl;
+          const vpMode = cfg.TECHWEB_VIEWPORT_MODE || cfg.viewportMode;
+          if (typeof bUrl === "string" && bUrl) BRIDGE = bUrl;
+          if (typeof bTok === "string") BRIDGE_TOKEN = bTok;
+          if (typeof isCh === "boolean") IS_CHILD = isCh;
+          if (typeof blkInt === "boolean") BLOCK_INTERNAL = blkInt;
+          if (typeof hUrl === "string" && hUrl) HOME_URL = hUrl;
+          if (vpMode === "desktop" || vpMode === "mobile") {
+            currentViewportMode = vpMode;
+          }
+        }
+      }
+    } catch (e) {}
+  })();
+  return _configLoadedPromise;
+}
+
+function bridgeHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  if (BRIDGE_TOKEN) {
+    h["X-TechWeb-Token"] = BRIDGE_TOKEN;
+  }
+  return h;
+}
 
 const MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -224,9 +256,11 @@ function isBlockedInternalUrl(u) {
 // Pushes tab lists to the QML compositor and executes queued navigation, tab, IM, and calendar commands.
 async function postJson(path, body) {
   try {
+    await ensureConfigLoaded();
+    if (!BRIDGE) return;
     await fetch(BRIDGE + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: bridgeHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body || {})
     });
   } catch (e) {
@@ -374,12 +408,18 @@ async function pollLoop() {
   if (polling) return;
   polling = true;
   try {
+    await ensureConfigLoaded();
     while (polling) {
+      if (!BRIDGE) {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 22000) : null;
       try {
         const resp = await fetch(BRIDGE + "/ext/poll", {
           cache: "no-store",
+          headers: bridgeHeaders(),
           signal: ctrl ? ctrl.signal : undefined
         });
         if (timer !== null) clearTimeout(timer);
@@ -509,7 +549,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false });
       return false;
     }
-    fetch(BRIDGE + endpoint, { cache: "no-store" })
+    ensureConfigLoaded()
+      .then(() => fetch(BRIDGE + endpoint, { cache: "no-store", headers: bridgeHeaders() }))
       .then((r) => (r.ok ? r.json() : { ok: false, code: 2 }))
       .then((data) => sendResponse(data || { ok: false }))
       .catch(() => sendResponse({ ok: false, code: 2, message: "Bridge unreachable" }));
@@ -533,9 +574,11 @@ if (chrome.alarms) {
 // page-sensors.js is statically declared in manifest.json (world: MAIN, all_frames: true).
 // Avoid duplicate dynamic registration via chrome.scripting.registerContentScripts.
 
-syncViewportHeaders(currentViewportMode);
-chrome.tabs.query({ currentWindow: true }).then((tabs) => {
-  for (const t of tabs) applyTabZoom(t.id, t.url, true);
-}).catch(() => {});
-pushTabsState();
-pollLoop();
+ensureConfigLoaded().then(() => {
+  syncViewportHeaders(currentViewportMode);
+  chrome.tabs.query({ currentWindow: true }).then((tabs) => {
+    for (const t of tabs) applyTabZoom(t.id, t.url, true);
+  }).catch(() => {});
+  pushTabsState();
+  pollLoop();
+});

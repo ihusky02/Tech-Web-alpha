@@ -156,6 +156,95 @@ Page {
             }
 
             SectionHeader {
+                text: "Silnik przeglądarki (Chromium / Debian 13)"
+            }
+
+            DetailItem {
+                label: "Wersja silnika"
+                value: appWindow.engineVersion.length > 0 ? appWindow.engineVersion : (appWindow.engineInstalled ? "Chromium" : "Nie zainstalowano")
+            }
+
+            DetailItem {
+                label: "Dystrybucja rootfs"
+                value: appWindow.engineSuite.length > 0
+                       ? ("Debian " + (appWindow.engineSuite === "trixie" ? "13 (trixie)" : appWindow.engineSuite))
+                       : "—"
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - Theme.horizontalPageMargin * 2
+                text: appWindow.engineInstalling && appWindow.engineProgressText.length > 0
+                      ? appWindow.engineProgressText
+                      : (appWindow.engineUpdateStatusText.length > 0
+                         ? appWindow.engineUpdateStatusText
+                         : "Sprawdź poprawki bezpieczeństwa (DSA) dla silnika Chromium w rootfs.")
+                font.pixelSize: Theme.fontSizeSmall
+                color: (appWindow.engineNeedsMigration || appWindow.engineUpdateAvailable) ? "#00e5ff" : Theme.secondaryColor
+                wrapMode: Text.Wrap
+            }
+
+            BusyIndicator {
+                visible: appWindow.engineUpdateChecking || appWindow.engineInstalling
+                running: appWindow.engineUpdateChecking || appWindow.engineInstalling
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: BusyIndicatorSize.Medium
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: appWindow.engineInstalled
+                enabled: !appWindow.engineUpdateChecking && !appWindow.engineInstalling
+                text: "Sprawdź aktualizacje silnika"
+                onClicked: {
+                    appWindow.engineUpdateChecking = true
+                    appWindow.engineUpdateStatusText = "Sprawdzanie repozytorium bezpieczeństwa Debiana…"
+                    appWindow.callBackend("check_engine_update", [], function(res) {
+                        if (res && res.ok === false) {
+                            appWindow.engineUpdateChecking = false
+                            appWindow.engineUpdateStatusText = res.error || "Błąd sprawdzania"
+                        }
+                    })
+                }
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: appWindow.engineInstalled && !appWindow.engineNeedsMigration
+                enabled: !appWindow.engineInstalling && !appWindow.engineUpdateChecking
+                text: appWindow.engineUpdateAvailable
+                      ? ("Aktualizuj Chromium (" + appWindow.engineCandidatePkg + ")")
+                      : "Zaktualizuj pakiety bezpieczeństwa Chromium"
+                onClicked: {
+                    appWindow.engineInstalling = true
+                    appWindow.engineProgressText = "Aktualizacja pakietów bezpieczeństwa Chromium…"
+                    appWindow.callBackend("update_engine", [false], function(res) {
+                        if (res && res.ok === false) {
+                            appWindow.engineInstalling = false
+                            appWindow.engineUpdateStatusText = res.error || "Błąd aktualizacji"
+                        }
+                    })
+                }
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: appWindow.engineInstalled && appWindow.engineNeedsMigration
+                enabled: !appWindow.engineInstalling && !appWindow.engineUpdateChecking
+                text: "Przejdź na Debian 13 (trixie) + nowe Chromium"
+                onClicked: {
+                    appWindow.engineInstalling = true
+                    appWindow.engineProgressText = "Pobieranie Debian 13 (trixie) i instalacja Chromium (profile pozostają zachowane)…"
+                    appWindow.callBackend("update_engine", [true], function(res) {
+                        if (res && res.ok === false) {
+                            appWindow.engineInstalling = false
+                            appWindow.engineUpdateStatusText = res.error || "Błąd migracji"
+                        }
+                    })
+                }
+            }
+
+            SectionHeader {
                 text: "Diagnostyka silnika"
             }
 

@@ -555,4 +555,115 @@
     };
     origAdd("pagehide", stopMotionLoop);
   }
+
+  // === Zero-Overhead Video Autoplay Blocker (Exempt: Facebook & TikTok) ===
+  // Blocks muted & unmuted programmatic video autoplay (e.g. Reddit feeds, news sites) to save CPU/battery
+  // and keep software scrolling smooth, while allowing explicit user taps and exempting Facebook & TikTok.
+  (function installVideoAutoplayBlocker() {
+    function isAutoplayExemptHost(host) {
+      const h = String(host || "").toLowerCase();
+      return /(?:^|\.)(?:facebook\.com|fb\.com|fb\.watch|tiktok\.com)$/.test(h);
+    }
+
+    let curHost = "";
+    try { curHost = window.location.hostname || ""; } catch (e) {}
+    if (isAutoplayExemptHost(curHost)) return;
+    try {
+      if (window.top && window.top !== window && document.referrer) {
+        const refHost = new URL(document.referrer).hostname || "";
+        if (isAutoplayExemptHost(refHost)) return;
+      }
+    } catch (e) {}
+
+    if (typeof HTMLMediaElement === "undefined" || !HTMLMediaElement.prototype) return;
+
+    const proto = HTMLMediaElement.prototype;
+    const origPlay = proto.play;
+    const origPause = proto.pause;
+    if (typeof origPlay !== "function") return;
+
+    let lastUserGestureTs = 0;
+    const GESTURE_WINDOW_MS = 2200;
+
+    function markUserGesture() {
+      lastUserGestureTs = Date.now();
+    }
+
+    // Use click + keydown only (passive, capture) so scroll swipes never accidentally unlock video autoplay
+    document.addEventListener("click", markUserGesture, { capture: true, passive: true });
+    document.addEventListener("keydown", markUserGesture, { capture: true, passive: true });
+
+    function isGestureActive(el) {
+      return !!(el && el.__twUserAllowedPlay) || (Date.now() - lastUserGestureTs) <= GESTURE_WINDOW_MS;
+    }
+
+    // Prevent JS from re-enabling autoplay property or attribute on <video>
+    try {
+      const apDesc = Object.getOwnPropertyDescriptor(proto, "autoplay");
+      if (apDesc && apDesc.configurable) {
+        Object.defineProperty(proto, "autoplay", {
+          configurable: true,
+          enumerable: apDesc.enumerable,
+          get: function () {
+            if (this && this.tagName === "VIDEO") return false;
+            return apDesc.get ? apDesc.get.call(this) : false;
+          },
+          set: function (val) {
+            if (this && this.tagName === "VIDEO") return;
+            if (apDesc.set) apDesc.set.call(this, val);
+          }
+        });
+      }
+    } catch (e) {}
+
+    try {
+      const origSetAttr = Element.prototype.setAttribute;
+      if (typeof origSetAttr === "function") {
+        Element.prototype.setAttribute = function (name, value) {
+          if (this && this.tagName === "VIDEO" && typeof name === "string" && name.toLowerCase() === "autoplay") {
+            return;
+          }
+          return origSetAttr.call(this, name, value);
+        };
+      }
+    } catch (e) {}
+
+    proto.play = function () {
+      if (this && this.tagName === "VIDEO") {
+        if (!isGestureActive(this)) {
+          try {
+            if (this.hasAttribute && this.hasAttribute("autoplay")) {
+              this.removeAttribute("autoplay");
+            }
+            if (!this.preload || this.preload === "auto") {
+              this.preload = "metadata";
+            }
+          } catch (e) {}
+          return Promise.reject(new DOMException("Autoplay blocked by Tech-Web", "NotAllowedError"));
+        }
+        try { this.__twUserAllowedPlay = true; } catch (e) {}
+      }
+      return origPlay.apply(this, arguments);
+    };
+
+    // Catch declarative HTML <video autoplay> without polling or MutationObserver
+    document.addEventListener("play", function (ev) {
+      const t = ev && ev.target;
+      if (!t || t.tagName !== "VIDEO") return;
+      if (!isGestureActive(t)) {
+        try {
+          if (t.hasAttribute && t.hasAttribute("autoplay")) {
+            t.removeAttribute("autoplay");
+          }
+          if (typeof origPause === "function") {
+            origPause.call(t);
+          } else if (typeof t.pause === "function") {
+            t.pause();
+          }
+        } catch (e) {}
+      } else {
+        try { t.__twUserAllowedPlay = true; } catch (e) {}
+      }
+    }, { capture: true, passive: true });
+  })();
 })();

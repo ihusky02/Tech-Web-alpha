@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Bootstraps an isolated Debian bookworm Chromium Ozone-Wayland rootfs in user storage
+# Bootstraps an isolated Debian 13 (trixie) Chromium Ozone-Wayland rootfs in user storage
 # (~/.local/share/harbour-tech-web/engine/rootfs) using unprivileged Linux user namespaces.
 set -euo pipefail
 
@@ -30,8 +30,8 @@ case "$ARCH" in
         ;;
 esac
 
-# Official LinuxContainers minimal Debian bookworm rootfs image (~28 MB)
-DEBIAN_SUITE="bookworm"
+# Official LinuxContainers minimal Debian 13 (trixie — current Debian Stable) rootfs image
+DEBIAN_SUITE="trixie"
 IMG_BASE="https://images.linuxcontainers.org/images/debian/${DEBIAN_SUITE}/${DEB_ARCH}/default"
 
 stage() {
@@ -85,13 +85,19 @@ chmod 1777 "${ROOTFS}.new/tmp" 2>/dev/null || true
 rm -f "${ROOTFS}.new/etc/resolv.conf"
 cp -L /etc/resolv.conf "${ROOTFS}.new/etc/resolv.conf" 2>/dev/null || printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\n" > "${ROOTFS}.new/etc/resolv.conf"
 
-# Configure apt to keep disk footprint minimal and work cleanly inside unprivileged userns
+# Configure apt to keep disk footprint minimal, enable debian-security, and work cleanly inside unprivileged userns
 cat > "${ROOTFS}.new/etc/apt/apt.conf.d/99techweb-minimal" << 'EOF'
 APT::Install-Recommends "0";
 APT::Install-Suggests "0";
 APT::Sandbox::User "root";
 Acquire::Languages "none";
 EOF
+
+# Ensure Debian security suite (${DEBIAN_SUITE}-security) is always present for timely DSA fixes
+if ! grep -rqs "${DEBIAN_SUITE}-security" "${ROOTFS}.new/etc/apt/sources.list" "${ROOTFS}.new/etc/apt/sources.list.d" 2>/dev/null; then
+    mkdir -p "${ROOTFS}.new/etc/apt/sources.list.d"
+    printf 'deb http://security.debian.org/debian-security %s-security main\n' "${DEBIAN_SUITE}" > "${ROOTFS}.new/etc/apt/sources.list.d/techweb-security.list"
+fi
 
 # === Chromium Package Installation & Atomic Activation ===
 # Installs Chromium, Mesa GLES/EGL, Wayland, PulseAudio, and Noto fonts inside the chroot,
@@ -137,6 +143,7 @@ fi
 
 stage "verifying" "Verifying Chromium engine version..."
 CHROMIUM_VER="$(unshare -U -r ${UNSHARE_EXTRA} chroot "${ROOTFS}.new" /usr/bin/chromium --version 2>/dev/null || echo 'Chromium')"
+CHROMIUM_PKG="$(unshare -U -r ${UNSHARE_EXTRA} chroot "${ROOTFS}.new" dpkg-query -W -f='${Version}' chromium 2>/dev/null || true)"
 
 unshare -U -r ${UNSHARE_EXTRA} rm -rf "${ROOTFS}.old" 2>/dev/null || rm -rf "${ROOTFS}.old"
 if [ -d "$ROOTFS" ]; then
@@ -146,4 +153,7 @@ mv "${ROOTFS}.new" "$ROOTFS"
 unshare -U -r ${UNSHARE_EXTRA} rm -rf "${ROOTFS}.old" "$TMP_DIR" 2>/dev/null || rm -rf "${ROOTFS}.old" "$TMP_DIR"
 
 echo "${CHROMIUM_VER}" > "${ENGINE_DIR}/ENGINE_VERSION"
-stage "ready" "Installed ${CHROMIUM_VER}"
+echo "${DEBIAN_SUITE}" > "${ENGINE_DIR}/ENGINE_SUITE"
+[ -n "${CHROMIUM_PKG}" ] && echo "${CHROMIUM_PKG}" > "${ENGINE_DIR}/ENGINE_PKG_VERSION"
+date -u +%Y-%m-%dT%H:%M:%SZ > "${ENGINE_DIR}/ENGINE_UPDATED_AT" 2>/dev/null || true
+stage "ready" "Installed ${CHROMIUM_VER} (Debian ${DEBIAN_SUITE})"
