@@ -97,8 +97,10 @@ var STRINGS = {
         copy_password: "Copy password",
         copied_password: "Password copied to clipboard",
         import_chrome_csv: "Import Chrome CSV",
+        export_passwords_csv: "Export passwords (CSV)",
         csv_path_placeholder: "/home/defaultuser/Downloads/Chrome Passwords.csv",
         imported_logins: "Imported {count} login(s)",
+        exported_logins: "Exported {count} login(s) to {file}",
 
         sync_title: "Google Drive E2EE Sync",
         sync_desc: "End-to-end encrypted bookmarks & password sync with Chrome via your own Google Drive appDataFolder (AES-256-GCM).",
@@ -290,8 +292,10 @@ var STRINGS = {
         copy_password: "Kopiuj hasło",
         copied_password: "Skopiowano hasło do schowka",
         import_chrome_csv: "Importuj CSV z Chrome",
+        export_passwords_csv: "Eksportuj hasła (CSV)",
         csv_path_placeholder: "/home/defaultuser/Downloads/Hasła Chrome.csv",
         imported_logins: "Zaimportowano haseł: {count}",
+        exported_logins: "Wyeksportowano haseł: {count} ({file})",
 
         sync_title: "Synchronizacja Google Drive (E2EE)",
         sync_desc: "Szyfrowana end-to-end synchronizacja zakładek i haseł z Chrome przez ukryty folder appDataFolder na Twoim Google Drive (AES-256-GCM).",

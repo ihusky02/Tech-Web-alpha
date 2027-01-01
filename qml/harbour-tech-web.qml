@@ -314,6 +314,8 @@ ApplicationWindow {
                     if (pg === "updates") {
                         pageStack.push(appWindow.pageUrl("pages/UpdatePage.qml"))
                         appWindow.checkForUpdates(true)
+                    } else if (pg === "vault" || pg === "import_export") {
+                        pageStack.push(appWindow.pageUrl("pages/BookmarksVaultPage.qml"))
                     }
                 })
                 var q = appWindow._pendingCalls.slice()

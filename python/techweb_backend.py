@@ -332,7 +332,7 @@ def get_update_channel() -> Dict[str, str]:
 
 
 def consume_start_page() -> str:
-    """Return requested initial page ('updates' or '') and clear one-shot flag."""
+    """Return requested initial page ('updates', 'vault', 'import_export', or '') and clear one-shot flag."""
     env_page = (os.environ.get("TECHWEB_START_PAGE") or "").strip().lower()
     flag_file = USER_DATA_DIR / ".start_page"
     file_page = ""
@@ -343,7 +343,7 @@ def consume_start_page() -> str:
     except OSError:
         pass
     chosen = file_page or env_page
-    return chosen if chosen in ("updates",) else ""
+    return chosen if chosen in ("updates", "vault", "import_export") else ""
 
 
 def get_engine_log_tail(max_lines: int = 35) -> str:
@@ -1492,6 +1492,41 @@ def import_chrome_passwords_csv(csv_path_or_content: str) -> Dict[str, Any]:
         if added > 0:
             _persist_vault_locked()
         return {"ok": True, "imported": added}
+
+
+def export_passwords_csv(out_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Export unlocked vault logins to Chrome-compatible CSV with strict 0600 permissions."""
+    with _VAULT_LOCK:
+        if _UNLOCKED_PASSWORD is None:
+            return {"ok": False, "error": "Unlock vault first before exporting CSV"}
+        target_dir = Path(out_dir).expanduser() if out_dir else (Path.home() / "Downloads")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        out_path = target_dir / f"tech-web-passwords-{stamp}.csv"
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["name", "url", "username", "password", "note"])
+        count = 0
+        for item in _UNLOCKED_PASSWORDS:
+            if item.get("deleted"):
+                continue
+            writer.writerow([
+                str(item.get("name") or ""),
+                str(item.get("url") or ""),
+                str(item.get("username") or ""),
+                str(item.get("password") or ""),
+                str(item.get("note") or ""),
+            ])
+            count += 1
+
+        tmp_path = out_path.with_suffix(".csv.tmp")
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(buf.getvalue())
+        os.replace(str(tmp_path), str(out_path))
+        os.chmod(str(out_path), 0o600)
+        return {"ok": True, "path": str(out_path), "filename": out_path.name, "exported": count}
 
 
 # === Google Drive E2EE Sync (OAuth2 Device Flow) ===

@@ -97,6 +97,14 @@ WaylandCompositor {
     property bool addressSheetOpen: false
     property bool webInputOpen: false
     property bool drawerOpen: false
+    property bool quickMenuOpen: false
+    property bool historySheetOpen: false
+    property var historyItems: []
+    property bool historyReadOnly: false
+    property bool importExportSheetOpen: false
+    property var importCandidates: []
+    property string importExportToast: ""
+    property bool importExportBusy: false
     property bool webAppBarCollapsed: false
     property bool lastWebInputFocused: false
     property string activeFieldPlaceholder: ""
@@ -389,6 +397,9 @@ WaylandCompositor {
         var u = String(url || "").trim()
         if (!u) return
         drawerOpen = false
+        quickMenuOpen = false
+        historySheetOpen = false
+        importExportSheetOpen = false
         addressSheetOpen = false
         webInputOpen = false
         pinModalOpen = false
@@ -406,6 +417,9 @@ WaylandCompositor {
         if (!u) return
         pageActionOpen = false
         drawerOpen = false
+        quickMenuOpen = false
+        historySheetOpen = false
+        importExportSheetOpen = false
         addressSheetOpen = false
         webInputOpen = false
         pinModalOpen = false
@@ -447,6 +461,9 @@ WaylandCompositor {
 
     function openBookmarksManager() {
         drawerOpen = false
+        quickMenuOpen = false
+        historySheetOpen = false
+        importExportSheetOpen = false
         addressSheetOpen = false
         webInputOpen = false
         pinModalOpen = false
@@ -459,6 +476,116 @@ WaylandCompositor {
         bmStatusToast = ""
         bookmarksSheetOpen = true
         loadBookmarks()
+    }
+
+    function toggleQuickMenu() {
+        var next = !quickMenuOpen
+        closeAllOverlays()
+        quickMenuOpen = next
+    }
+
+    function formatHistoryTime(unixSec) {
+        var ts = Number(unixSec || 0)
+        if (ts <= 0) return ""
+        var d = new Date(ts * 1000)
+        var hh = ("0" + d.getHours()).slice(-2)
+        var mm = ("0" + d.getMinutes()).slice(-2)
+        var dd = ("0" + d.getDate()).slice(-2)
+        var mo = ("0" + (d.getMonth() + 1)).slice(-2)
+        var now = new Date()
+        if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+            return hh + ":" + mm
+        }
+        return dd + "." + mo + " " + hh + ":" + mm
+    }
+
+    function openHistorySheet() {
+        closeAllOverlays()
+        historySheetOpen = true
+        bridgeRequest("GET", "/history", null, function(res) {
+            if (res && res.ok) {
+                compositor.historyReadOnly = !!res.readOnly
+                compositor.historyItems = res.items || []
+            }
+        })
+    }
+
+    function clearBrowsingHistory() {
+        if (isChildProfile || historyReadOnly) return
+        bridgeRequest("POST", "/history/clear", {}, function(res) {
+            if (res && res.ok) {
+                compositor.historyItems = []
+                compositor.showQuickToast(compositor.t("Wyczyszczono historię", "History cleared", "Verlauf gelöscht", "Historique effacé", "Historial borrado"))
+            }
+        })
+    }
+
+    function openPasswordsVault() {
+        closeAllOverlays()
+        if (isChildProfile) {
+            showQuickToast(compositor.t("Dostępne tylko w profilu Dorosły", "Adult profile only", "Nur im Erwachsenenprofil", "Profil Adulte uniquement", "Solo en perfil Adulto"))
+            return
+        }
+        bridgeRequest("POST", "/open-settings", { "page": "vault" }, function(res) {
+            if (res && res.ok) {
+                compositor.showQuickToast(compositor.t("Otwieranie sejfu haseł...", "Opening Password Vault...", "Passwort-Tresor wird geöffnet...", "Ouverture du coffre...", "Abriendo bóveda..."))
+            }
+        })
+    }
+
+    function loadImportCandidates() {
+        bridgeRequest("GET", "/data/import-candidates", null, function(res) {
+            if (res && res.ok) {
+                compositor.importCandidates = res.files || []
+            }
+        })
+    }
+
+    function openImportExportSheet() {
+        closeAllOverlays()
+        if (isChildProfile) {
+            showQuickToast(compositor.t("Dostępne tylko w profilu Dorosły", "Adult profile only", "Nur im Erwachsenenprofil", "Profil Adulte uniquement", "Solo en perfil Adulto"))
+            return
+        }
+        importExportToast = ""
+        importExportBusy = false
+        importExportSheetOpen = true
+        loadImportCandidates()
+    }
+
+    function exportBookmarksHtml() {
+        if (importExportBusy) return
+        importExportBusy = true
+        bridgeRequest("POST", "/data/export-bookmarks", {}, function(res) {
+            compositor.importExportBusy = false
+            if (res && res.ok) {
+                var fname = res.filename || "tech-web-bookmarks.html"
+                compositor.importExportToast = compositor.t(
+                    "Wyeksportowano " + (res.count || 0) + " zakładek → Downloads/" + fname,
+                    "Exported " + (res.count || 0) + " bookmarks → Downloads/" + fname
+                )
+                compositor.loadImportCandidates()
+            } else {
+                compositor.importExportToast = compositor.t("Błąd eksportu zakładek", "Bookmark export failed")
+            }
+        })
+    }
+
+    function importBookmarksFile(filePath) {
+        if (importExportBusy || !filePath) return
+        importExportBusy = true
+        bridgeRequest("POST", "/data/import-bookmarks", { "path": filePath }, function(res) {
+            compositor.importExportBusy = false
+            if (res && res.ok) {
+                compositor.applyBookmarksData(res)
+                compositor.importExportToast = compositor.t(
+                    "Zaimportowano " + (res.imported || 0) + " nowych zakładek (" + (res.filename || "") + ")",
+                    "Imported " + (res.imported || 0) + " new bookmarks (" + (res.filename || "") + ")"
+                )
+            } else {
+                compositor.importExportToast = compositor.t("Błąd importu: ", "Import error: ") + ((res && res.error) ? res.error : "unknown")
+            }
+        })
     }
 
     function openNewFolderForm() {
@@ -577,6 +704,9 @@ WaylandCompositor {
         if (!cleaned) return
         addressSheetOpen = false
         drawerOpen = false
+        quickMenuOpen = false
+        historySheetOpen = false
+        importExportSheetOpen = false
         webInputOpen = false
         bookmarksSheetOpen = false
         pageActionOpen = false
@@ -592,6 +722,9 @@ WaylandCompositor {
         addressSheetOpen = false
         webInputOpen = false
         drawerOpen = false
+        quickMenuOpen = false
+        historySheetOpen = false
+        importExportSheetOpen = false
         bookmarksSheetOpen = false
         pageActionOpen = false
         bmFormMode = ""
@@ -611,6 +744,9 @@ WaylandCompositor {
     // Handles Child->Adult PIN verification, OTP autofill, Tech-Calendar handoff, and scaled fullscreen sizing.
     function openGuardianPinModal() {
         drawerOpen = false
+        quickMenuOpen = false
+        historySheetOpen = false
+        importExportSheetOpen = false
         addressSheetOpen = false
         webInputOpen = false
         pinDigits = ""
@@ -961,12 +1097,14 @@ WaylandCompositor {
 
             // === Overlay Scrim & Guardian PIN Keypad Modal ===
             // Dims background content behind open sheets and renders the 6-digit PIN modal for Child->Adult switching.
-            // 2. Dim scrim when drawer, bookmarks, page actions, address sheet or Guardian PIN modal is open
+            // 2. Dim scrim when drawer, quick menu, history, import/export, bookmarks, page actions, address sheet or Guardian PIN modal is open
             Rectangle {
                 anchors.fill: parent
                 z: 40
-                color: "#99050912"
-                visible: compositor.addressSheetOpen || compositor.drawerOpen || compositor.pinModalOpen || compositor.bookmarksSheetOpen || compositor.pageActionOpen
+                color: (compositor.quickMenuOpen && !compositor.addressSheetOpen && !compositor.drawerOpen && !compositor.pinModalOpen && !compositor.bookmarksSheetOpen && !compositor.pageActionOpen && !compositor.historySheetOpen && !compositor.importExportSheetOpen)
+                       ? "#24050912"
+                       : "#99050912"
+                visible: compositor.addressSheetOpen || compositor.drawerOpen || compositor.pinModalOpen || compositor.bookmarksSheetOpen || compositor.pageActionOpen || compositor.quickMenuOpen || compositor.historySheetOpen || compositor.importExportSheetOpen
                 MouseArea {
                     anchors.fill: parent
                     onClicked: compositor.closeAllOverlays()
@@ -2581,6 +2719,689 @@ WaylandCompositor {
                 }
             }
 
+            // === Quick 3-Dots Popover Menu (Historia, Zakładki, Hasła, Import/Eksport) ===
+            // Anchored directly above the 3-dots button in bottomNavBar with crisp cyan vector icons.
+            Item {
+                id: quickMenuPopup
+                z: 70
+                visible: compositor.quickMenuOpen && bottomNavBar.visible
+                anchors.right: parent.right
+                anchors.rightMargin: 12 * hostWin.s
+                anchors.bottom: bottomNavBar.top
+                anchors.bottomMargin: 8 * hostWin.s
+                width: Math.min(parent.width - 24 * hostWin.s, 158 * hostWin.s)
+                height: quickMenuCard.height + 7 * hostWin.s
+
+                // Soft ambient shadow behind floating popover card
+                Rectangle {
+                    x: 2 * hostWin.s
+                    y: 4 * hostWin.s
+                    width: quickMenuCard.width
+                    height: quickMenuCard.height
+                    radius: quickMenuCard.radius
+                    color: "#44030a18"
+                }
+
+                // Downward pointer caret centered directly above the 3-dots toolbar button
+                Rectangle {
+                    width: 12 * hostWin.s
+                    height: 12 * hostWin.s
+                    rotation: 45
+                    anchors.right: parent.right
+                    anchors.rightMargin: 57 * hostWin.s
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 2 * hostWin.s
+                    color: "#0a1a2e"
+                    border.color: "#6b5a94c4"
+                    border.width: Math.max(1, Math.round(hostWin.s * 0.5))
+                }
+
+                // Main rounded popover card
+                Rectangle {
+                    id: quickMenuCard
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: quickMenuCol.implicitHeight + 10 * hostWin.s
+                    radius: 10 * hostWin.s
+                    border.color: "#6b5a94c4"
+                    border.width: Math.max(1, Math.round(hostWin.s * 0.55))
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "#122a45" }
+                        GradientStop { position: 1.0; color: "#0a1a2e" }
+                    }
+
+                    // Mask top half of the rotated caret border seam cleanly inside card bottom
+                    Rectangle {
+                        width: 16 * hostWin.s
+                        height: 6 * hostWin.s
+                        anchors.right: parent.right
+                        anchors.rightMargin: 55 * hostWin.s
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Math.max(1, Math.round(hostWin.s * 0.55))
+                        color: "#0a1a2e"
+                    }
+
+                    Column {
+                        id: quickMenuCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 0
+
+                        Repeater {
+                            model: [
+                                {
+                                    "id": "history",
+                                    "label": compositor.t("Historia", "History", "Verlauf", "Historique", "Historial")
+                                },
+                                {
+                                    "id": "bookmarks",
+                                    "label": compositor.t("Zakładki", "Bookmarks", "Lesezeichen", "Favoris", "Marcadores")
+                                },
+                                {
+                                    "id": "passwords",
+                                    "label": compositor.t("Hasła", "Passwords", "Passwörter", "Mots de passe", "Contraseñas")
+                                },
+                                {
+                                    "id": "import_export",
+                                    "label": compositor.t("Import/Eksport", "Import/Export", "Import/Export", "Import/Export", "Importar/Exportar")
+                                }
+                            ]
+
+                            delegate: Item {
+                                width: quickMenuCol.width
+                                height: 37 * hostWin.s
+
+                                Rectangle {
+                                    visible: index > 0
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 10 * hostWin.s
+                                    anchors.rightMargin: 10 * hostWin.s
+                                    height: Math.max(1, Math.round(hostWin.s * 0.4))
+                                    color: "#2982afd7"
+                                }
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 2 * hostWin.s
+                                    radius: 7 * hostWin.s
+                                    color: qmItemMa.pressed ? "#2200e5ff" : "transparent"
+                                }
+
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12 * hostWin.s
+                                    anchors.rightMargin: 12 * hostWin.s
+                                    spacing: 10 * hostWin.s
+
+                                    Canvas {
+                                        id: qmIcon
+                                        width: 17 * hostWin.s
+                                        height: 17 * hostWin.s
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: quickMenuPopup.visible
+                                        property string iconKind: modelData.id
+                                        property bool paintedOnce: false
+                                        onVisibleChanged: {
+                                            if (visible && !paintedOnce) {
+                                                paintedOnce = true
+                                                requestPaint()
+                                            }
+                                        }
+                                        onWidthChanged: if (visible) requestPaint()
+                                        onPaint: {
+                                            var ctx = getContext("2d")
+                                            ctx.reset()
+                                            var w = width
+                                            var h = height
+                                            ctx.strokeStyle = "#70def5"
+                                            ctx.lineWidth = Math.max(1.5, 1.45 * hostWin.s)
+                                            ctx.lineCap = "round"
+                                            ctx.lineJoin = "round"
+
+                                            if (iconKind === "history") {
+                                                var cx = w * 0.53
+                                                var cy = h * 0.50
+                                                var r = w * 0.36
+                                                ctx.beginPath()
+                                                ctx.arc(cx, cy, r, -Math.PI * 0.85, Math.PI * 0.92, false)
+                                                ctx.stroke()
+                                                // Counter-clockwise arrowhead
+                                                ctx.beginPath()
+                                                ctx.moveTo(w * 0.14, h * 0.28)
+                                                ctx.lineTo(w * 0.19, h * 0.46)
+                                                ctx.lineTo(w * 0.36, h * 0.40)
+                                                ctx.stroke()
+                                                // Clock hands
+                                                ctx.beginPath()
+                                                ctx.moveTo(cx, cy - r * 0.48)
+                                                ctx.lineTo(cx, cy)
+                                                ctx.lineTo(cx + r * 0.38, cy + r * 0.24)
+                                                ctx.stroke()
+                                            } else if (iconKind === "bookmarks") {
+                                                ctx.beginPath()
+                                                ctx.moveTo(w * 0.24, h * 0.16)
+                                                ctx.lineTo(w * 0.76, h * 0.16)
+                                                ctx.lineTo(w * 0.76, h * 0.86)
+                                                ctx.lineTo(w * 0.50, h * 0.68)
+                                                ctx.lineTo(w * 0.24, h * 0.86)
+                                                ctx.closePath()
+                                                ctx.stroke()
+                                            } else if (iconKind === "passwords") {
+                                                // Key head ring
+                                                ctx.beginPath()
+                                                ctx.arc(w * 0.50, h * 0.33, w * 0.20, 0, Math.PI * 2, false)
+                                                ctx.stroke()
+                                                // Key shaft + teeth
+                                                ctx.beginPath()
+                                                ctx.moveTo(w * 0.50, h * 0.53)
+                                                ctx.lineTo(w * 0.50, h * 0.88)
+                                                ctx.moveTo(w * 0.50, h * 0.70)
+                                                ctx.lineTo(w * 0.67, h * 0.70)
+                                                ctx.moveTo(w * 0.50, h * 0.84)
+                                                ctx.lineTo(w * 0.64, h * 0.84)
+                                                ctx.stroke()
+                                            } else if (iconKind === "import_export") {
+                                                // Up arrow (left)
+                                                ctx.beginPath()
+                                                ctx.moveTo(w * 0.32, h * 0.82)
+                                                ctx.lineTo(w * 0.32, h * 0.20)
+                                                ctx.moveTo(w * 0.17, h * 0.36)
+                                                ctx.lineTo(w * 0.32, h * 0.20)
+                                                ctx.lineTo(w * 0.47, h * 0.36)
+                                                ctx.stroke()
+                                                // Down arrow (right)
+                                                ctx.beginPath()
+                                                ctx.moveTo(w * 0.68, h * 0.18)
+                                                ctx.lineTo(w * 0.68, h * 0.80)
+                                                ctx.moveTo(w * 0.53, h * 0.64)
+                                                ctx.lineTo(w * 0.68, h * 0.80)
+                                                ctx.lineTo(w * 0.83, h * 0.64)
+                                                ctx.stroke()
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        width: parent.width - 28 * hostWin.s
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: modelData.label
+                                        color: "#eff7ff"
+                                        font.pixelSize: 13.5 * hostWin.s
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: qmItemMa
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        if (modelData.id === "history") {
+                                            compositor.openHistorySheet()
+                                        } else if (modelData.id === "bookmarks") {
+                                            compositor.openBookmarksManager()
+                                        } else if (modelData.id === "passwords") {
+                                            compositor.openPasswordsVault()
+                                        } else if (modelData.id === "import_export") {
+                                            compositor.openImportExportSheet()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === Browsing History Sheet ===
+            // Displays recent browsing history from Chromium SQLite DB + current session with 1-tap open and clear.
+            Rectangle {
+                id: historySheet
+                z: 58
+                visible: compositor.historySheetOpen
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: bottomNavBar.top
+                height: Math.min(hostWin.height * 0.74, Math.max(220 * hostWin.s, historyCol.implicitHeight + 28 * hostWin.s))
+                color: "#0d1729"
+                radius: 18 * hostWin.s
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 18 * hostWin.s
+                    color: parent.color
+                }
+
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: Math.max(2, hostWin.s)
+                    color: "#00e5ff"
+                }
+
+                Flickable {
+                    anchors.fill: parent
+                    anchors.margins: 14 * hostWin.s
+                    contentHeight: historyCol.implicitHeight
+                    clip: true
+
+                    Column {
+                        id: historyCol
+                        width: parent.width
+                        spacing: 10 * hostWin.s
+
+                        Row {
+                            width: parent.width
+                            spacing: 8 * hostWin.s
+
+                            Text {
+                                width: parent.width - ((compositor.historyItems.length > 0 && !compositor.historyReadOnly && !compositor.isChildProfile) ? 124 * hostWin.s : 44 * hostWin.s)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: compositor.t("Historia", "History", "Verlauf", "Historique", "Historial")
+                                color: "#e8f4ff"
+                                font.pixelSize: 16 * hostWin.s
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Rectangle {
+                                visible: compositor.historyItems.length > 0 && !compositor.historyReadOnly && !compositor.isChildProfile
+                                width: 76 * hostWin.s
+                                height: 32 * hostWin.s
+                                radius: 10 * hostWin.s
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: clearHistMa.pressed ? "#472133" : "#2d1826"
+                                border.color: "#ff6b81"
+                                border.width: Math.max(1, Math.round(hostWin.s * 0.4))
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: compositor.t("Wyczyść", "Clear", "Löschen", "Effacer", "Borrar")
+                                    color: "#ff6b81"
+                                    font.pixelSize: 11 * hostWin.s
+                                    font.bold: true
+                                }
+                                MouseArea {
+                                    id: clearHistMa
+                                    anchors.fill: parent
+                                    onClicked: compositor.clearBrowsingHistory()
+                                }
+                            }
+
+                            Rectangle {
+                                width: 34 * hostWin.s
+                                height: 34 * hostWin.s
+                                radius: 10 * hostWin.s
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: "#172742"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✕"
+                                    color: "#9cb5d9"
+                                    font.pixelSize: 14 * hostWin.s
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: compositor.historySheetOpen = false
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: compositor.historyItems.length === 0
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            topPadding: 20 * hostWin.s
+                            bottomPadding: 20 * hostWin.s
+                            text: compositor.t("Brak zapisanej historii przeglądania", "No browsing history yet", "Noch kein Verlauf vorhanden", "Aucun historique pour le moment", "Sin historial todavía")
+                            color: "#7f9bc2"
+                            font.pixelSize: 13 * hostWin.s
+                        }
+
+                        Repeater {
+                            model: compositor.historyItems
+                            delegate: Rectangle {
+                                width: historyCol.width
+                                height: 52 * hostWin.s
+                                radius: 12 * hostWin.s
+                                color: histItemMa.pressed ? "#1b3457" : "#132036"
+                                border.color: "#1e304d"
+                                border.width: Math.max(1, Math.round(hostWin.s * 0.4))
+
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12 * hostWin.s
+                                    anchors.rightMargin: 12 * hostWin.s
+                                    spacing: 8 * hostWin.s
+
+                                    Column {
+                                        width: parent.width - 68 * hostWin.s
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 2 * hostWin.s
+
+                                        Text {
+                                            width: parent.width
+                                            text: modelData.title || compositor.displayHost(modelData.url)
+                                            color: "#e6f1ff"
+                                            font.pixelSize: 13 * hostWin.s
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: compositor.displayHost(modelData.url)
+                                            color: "#7f9bc2"
+                                            font.pixelSize: 11 * hostWin.s
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Text {
+                                        width: 58 * hostWin.s
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        horizontalAlignment: Text.AlignRight
+                                        text: compositor.formatHistoryTime(modelData.visitedAt)
+                                        color: "#6b88b0"
+                                        font.pixelSize: 10 * hostWin.s
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: histItemMa
+                                    anchors.fill: parent
+                                    onClicked: compositor.navigateTo(modelData.url)
+                                    onPressAndHold: compositor.openPageActionMenu(modelData.url, modelData.title, "")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === Import / Export Sheet ===
+            // Provides 1-tap Netscape HTML bookmark export, HTML/JSON bookmark import from Downloads/Documents,
+            // and direct access to encrypted Password Vault CSV import/export.
+            Rectangle {
+                id: importExportSheet
+                z: 58
+                visible: compositor.importExportSheetOpen
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: bottomNavBar.top
+                height: Math.min(hostWin.height * 0.74, Math.max(240 * hostWin.s, ieCol.implicitHeight + 28 * hostWin.s))
+                color: "#0d1729"
+                radius: 18 * hostWin.s
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 18 * hostWin.s
+                    color: parent.color
+                }
+
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: Math.max(2, hostWin.s)
+                    color: "#00e5ff"
+                }
+
+                Flickable {
+                    anchors.fill: parent
+                    anchors.margins: 14 * hostWin.s
+                    contentHeight: ieCol.implicitHeight
+                    clip: true
+
+                    Column {
+                        id: ieCol
+                        width: parent.width
+                        spacing: 10 * hostWin.s
+
+                        Row {
+                            width: parent.width
+                            spacing: 8 * hostWin.s
+
+                            Text {
+                                width: parent.width - 44 * hostWin.s
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: compositor.t("Import/Eksport", "Import/Export", "Import/Export", "Import/Export", "Importar/Exportar")
+                                color: "#e8f4ff"
+                                font.pixelSize: 16 * hostWin.s
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Rectangle {
+                                width: 34 * hostWin.s
+                                height: 34 * hostWin.s
+                                radius: 10 * hostWin.s
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: "#172742"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✕"
+                                    color: "#9cb5d9"
+                                    font.pixelSize: 14 * hostWin.s
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: compositor.importExportSheetOpen = false
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            visible: compositor.importExportToast.length > 0
+                            width: parent.width
+                            height: ieToastLbl.implicitHeight + 16 * hostWin.s
+                            radius: 10 * hostWin.s
+                            color: "#0f2e3d"
+                            border.color: "#00e5ff"
+                            border.width: Math.max(1, Math.round(hostWin.s * 0.5))
+
+                            Text {
+                                id: ieToastLbl
+                                anchors.fill: parent
+                                anchors.margins: 8 * hostWin.s
+                                text: compositor.importExportToast
+                                color: "#e8f6ff"
+                                font.pixelSize: 12 * hostWin.s
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        // Export Bookmarks to Netscape HTML
+                        Rectangle {
+                            width: parent.width
+                            height: 50 * hostWin.s
+                            radius: 12 * hostWin.s
+                            color: expBmMa.pressed ? "#144257" : "#0f2e3d"
+                            border.color: "#00e5ff"
+                            border.width: Math.max(1, Math.round(hostWin.s * 0.6))
+
+                            Column {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 14 * hostWin.s
+                                anchors.rightMargin: 14 * hostWin.s
+                                spacing: 1 * hostWin.s
+
+                                Text {
+                                    width: parent.width
+                                    text: compositor.t("Eksportuj zakładki (HTML)", "Export bookmarks (HTML)")
+                                    color: "#00e5ff"
+                                    font.pixelSize: 13.5 * hostWin.s
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: compositor.t("Zapisze plik kompatybilny z Chrome/Firefox w Downloads", "Saves Chrome/Firefox-compatible file to Downloads")
+                                    color: "#8fb3d4"
+                                    font.pixelSize: 10.5 * hostWin.s
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            MouseArea {
+                                id: expBmMa
+                                anchors.fill: parent
+                                onClicked: compositor.exportBookmarksHtml()
+                            }
+                        }
+
+                        // Open Encrypted Password Vault for CSV Import / Export
+                        Rectangle {
+                            width: parent.width
+                            height: 50 * hostWin.s
+                            radius: 12 * hostWin.s
+                            color: pwIeMa.pressed ? "#1b3457" : "#152540"
+                            border.color: "#2b4b7a"
+                            border.width: Math.max(1, Math.round(hostWin.s * 0.5))
+
+                            Column {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 14 * hostWin.s
+                                anchors.rightMargin: 14 * hostWin.s
+                                spacing: 1 * hostWin.s
+
+                                Text {
+                                    width: parent.width
+                                    text: compositor.t("Import / Eksport haseł (CSV — Sejf AES-256)", "Import / Export passwords (CSV — AES-256 Vault)")
+                                    color: "#e6f1ff"
+                                    font.pixelSize: 13 * hostWin.s
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: compositor.t("Wymaga odblokowania sejfu hasłem głównym", "Requires unlocking vault with master password")
+                                    color: "#7f9bc2"
+                                    font.pixelSize: 10.5 * hostWin.s
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            MouseArea {
+                                id: pwIeMa
+                                anchors.fill: parent
+                                onClicked: compositor.openPasswordsVault()
+                            }
+                        }
+
+                        // Detected Bookmark Import Files in Downloads / Documents
+                        Row {
+                            width: parent.width
+                            spacing: 8 * hostWin.s
+
+                            Text {
+                                width: parent.width - 78 * hostWin.s
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: compositor.t("IMPORTUJ ZAKŁADKI (DOWNLOADS / DOCUMENTS)", "IMPORT BOOKMARKS (DOWNLOADS / DOCUMENTS)")
+                                color: "#7f9bc2"
+                                font.pixelSize: 10.5 * hostWin.s
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Rectangle {
+                                width: 68 * hostWin.s
+                                height: 26 * hostWin.s
+                                radius: 8 * hostWin.s
+                                color: "#172742"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: compositor.t("↻ Odśwież", "↻ Refresh")
+                                    color: "#a8d8ff"
+                                    font.pixelSize: 10.5 * hostWin.s
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: compositor.loadImportCandidates()
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: compositor.importCandidates.length === 0
+                            width: parent.width
+                            text: compositor.t("Brak plików .html lub .json w folderach Downloads / Documents.", "No .html or .json bookmark files found in Downloads / Documents.")
+                            color: "#7f9bc2"
+                            font.pixelSize: 12 * hostWin.s
+                            wrapMode: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: compositor.importCandidates
+                            delegate: Rectangle {
+                                width: ieCol.width
+                                height: 46 * hostWin.s
+                                radius: 10 * hostWin.s
+                                color: impFileMa.pressed ? "#1b3457" : "#132036"
+                                border.color: "#1e304d"
+                                border.width: Math.max(1, Math.round(hostWin.s * 0.4))
+
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12 * hostWin.s
+                                    anchors.rightMargin: 12 * hostWin.s
+                                    spacing: 8 * hostWin.s
+
+                                    Column {
+                                        width: parent.width - 74 * hostWin.s
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 1 * hostWin.s
+
+                                        Text {
+                                            width: parent.width
+                                            text: modelData.name || ""
+                                            color: "#e6f1ff"
+                                            font.pixelSize: 12.5 * hostWin.s
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: (modelData.dir || "") + " • " + Math.max(1, Math.round((modelData.size || 0) / 1024)) + " KB"
+                                            color: "#7f9bc2"
+                                            font.pixelSize: 10 * hostWin.s
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Text {
+                                        width: 64 * hostWin.s
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        horizontalAlignment: Text.AlignRight
+                                        text: compositor.t("Importuj", "Import")
+                                        color: "#00e5ff"
+                                        font.pixelSize: 12 * hostWin.s
+                                        font.bold: true
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: impFileMa
+                                    anchors.fill: parent
+                                    onClicked: compositor.importBookmarksFile(modelData.path)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Floating quick toast feedback (e.g. "Link copied")
             Rectangle {
                 z: 90
@@ -3214,15 +4035,23 @@ WaylandCompositor {
                                 compositor.gesturePreview = ""
                                 if (act === "back") {
                                     compositor.drawerOpen = false
+                                    compositor.quickMenuOpen = false
                                     compositor.bridgeRequest("POST", "/back", {}, function() { compositor.pollState() })
                                 } else if (act === "forward") {
                                     compositor.drawerOpen = false
+                                    compositor.quickMenuOpen = false
                                     compositor.bridgeRequest("POST", "/forward", {}, function() { compositor.pollState() })
                                 } else if (act === "drawer") {
+                                    compositor.quickMenuOpen = false
+                                    compositor.historySheetOpen = false
+                                    compositor.importExportSheetOpen = false
                                     compositor.pollState()
                                     compositor.drawerOpen = !compositor.drawerOpen
                                 } else if (!dragged) {
                                     compositor.drawerOpen = false
+                                    compositor.quickMenuOpen = false
+                                    compositor.historySheetOpen = false
+                                    compositor.importExportSheetOpen = false
                                     compositor.webInputOpen = false
                                     urlInput.text = compositor.currentUrl
                                     compositor.urlReplaceOnNextType = true
@@ -3240,22 +4069,47 @@ WaylandCompositor {
                         }
                     }
 
-                    // Keyboard toggle for web forms
+                    // 3-Dots Quick Menu button (Historia, Zakładki, Hasła, Import/Eksport)
+                    // Long-press still provides direct manual keyboard trigger when needed.
                     Rectangle {
+                        id: quickMenuBtn
                         width: 42 * hostWin.s
                         height: parent.height
                         color: "transparent"
-                        Text {
+
+                        Rectangle {
                             anchors.centerIn: parent
-                            text: "⌨"
-                            color: "#00e5ff"
-                            font.pixelSize: 20 * hostWin.s
+                            width: 26 * hostWin.s
+                            height: 26 * hostWin.s
+                            radius: 6 * hostWin.s
+                            color: compositor.quickMenuOpen
+                                   ? "#2200e5ff"
+                                   : (quickMenuMa.pressed ? "#1800e5ff" : "transparent")
+                            border.color: compositor.quickMenuOpen ? "#7a00e5ff" : "transparent"
+                            border.width: Math.max(1, Math.round(hostWin.s * 0.55))
+
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: 3.5 * hostWin.s
+
+                                Repeater {
+                                    model: 3
+                                    delegate: Rectangle {
+                                        width: 4 * hostWin.s
+                                        height: 4 * hostWin.s
+                                        radius: 2 * hostWin.s
+                                        color: "#00e5ff"
+                                    }
+                                }
+                            }
                         }
+
                         MouseArea {
+                            id: quickMenuMa
                             anchors.fill: parent
-                            onClicked: {
-                                compositor.drawerOpen = false
-                                compositor.addressSheetOpen = false
+                            onClicked: compositor.toggleQuickMenu()
+                            onPressAndHold: {
+                                compositor.closeAllOverlays()
                                 compositor.webInputOpen = true
                             }
                         }
@@ -3288,6 +4142,9 @@ WaylandCompositor {
                         MouseArea {
                             anchors.fill: parent
                             onClicked: {
+                                compositor.quickMenuOpen = false
+                                compositor.historySheetOpen = false
+                                compositor.importExportSheetOpen = false
                                 compositor.pollState()
                                 compositor.drawerOpen = !compositor.drawerOpen
                             }

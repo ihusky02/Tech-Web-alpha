@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import atexit
 import hmac
+import html
+from html.parser import HTMLParser
 import http.server
 import importlib.util
 import json
@@ -19,9 +21,11 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -446,6 +450,7 @@ class ControlState:
         self._im_area: Dict[str, Any] = {"visible": False, "x": 0, "y": 0, "width": 0, "height": 0}
         self._im_seq: int = 0
         self._im_events: List[Dict[str, Any]] = []
+        self._recent_history: List[Dict[str, Any]] = []
         threading.Thread(target=self._otp_watcher_loop, daemon=True).start()
         threading.Thread(target=self._update_check_worker, daemon=True).start()
 
@@ -678,16 +683,39 @@ class ControlState:
 
     def update_state(self, data: Dict[str, Any]) -> None:
         with self.lock:
+            new_url = str(data.get("url") or self.state.get("url") or "")
+            new_title = str(data.get("title") or self.state.get("title") or "Tech-Web")
             self.state = {
                 "ok": True,
-                "url": str(data.get("url") or self.state.get("url") or ""),
-                "title": str(data.get("title") or self.state.get("title") or "Tech-Web"),
+                "url": new_url,
+                "title": new_title,
                 "canGoBack": bool(data.get("canGoBack", True)),
                 "canGoForward": bool(data.get("canGoForward", False)),
                 "tabs": data.get("tabs") if isinstance(data.get("tabs"), list) else [],
                 "raiseSeq": int(self.state.get("raiseSeq") or 0),
             }
+            if new_url.startswith(("http://", "https://")):
+                trimmed_url = new_url[:512]
+                trimmed_title = (new_title or new_url)[:160]
+                if not (self._recent_history and self._recent_history[0].get("url") == trimmed_url and self._recent_history[0].get("title") == trimmed_title):
+                    now_ts = int(time.time())
+                    self._recent_history = [h for h in self._recent_history if h.get("url") != trimmed_url]
+                    self._recent_history.insert(0, {
+                        "url": trimmed_url,
+                        "title": trimmed_title,
+                        "visitedAt": now_ts,
+                    })
+                    if len(self._recent_history) > 100:
+                        self._recent_history = self._recent_history[:100]
             self._notify_ui_locked()
+
+    def get_recent_history(self) -> List[Dict[str, Any]]:
+        with self.lock:
+            return [dict(item) for item in self._recent_history]
+
+    def clear_recent_history(self) -> None:
+        with self.lock:
+            self._recent_history.clear()
 
     def bump_raise(self) -> int:
         with self.lock:
@@ -869,6 +897,311 @@ def _load_parental_core():
             except Exception:
                 continue
     return None
+
+
+def _chromium_history_path(profile_slug: str = "default") -> Path:
+    safe_prof = "child" if profile_slug == "child" else "default"
+    return Path.home() / ".local" / "share" / "harbour-tech-web" / "profiles" / safe_prof / "Default" / "History"
+
+
+def _read_chromium_history_entries(profile_slug: str = "default", limit: int = 80) -> List[Dict[str, Any]]:
+    """Safely read Chromium's SQLite History DB via an isolated temp copy so Chromium is never locked."""
+    hist_path = _chromium_history_path(profile_slug)
+    if not hist_path.is_file():
+        return []
+    out: List[Dict[str, Any]] = []
+    tmp_dir = ""
+    try:
+        tmp_dir = tempfile.mkdtemp(prefix="techweb-hist-")
+        snap = Path(tmp_dir) / "History"
+        shutil.copy2(str(hist_path), str(snap))
+        for suffix in ("-wal", "-shm"):
+            side = Path(str(hist_path) + suffix)
+            if side.is_file():
+                try:
+                    shutil.copy2(str(side), str(snap) + suffix)
+                except OSError:
+                    pass
+        conn = sqlite3.connect(f"file:{snap}?mode=ro", uri=True, timeout=0.5)
+        try:
+            cur = conn.execute(
+                "SELECT url, title, last_visit_time FROM urls "
+                "WHERE url LIKE 'http://%' OR url LIKE 'https://%' "
+                "ORDER BY last_visit_time DESC LIMIT ?",
+                (max(1, min(int(limit), 200)),),
+            )
+            for url, title, chrome_us in cur.fetchall():
+                u = str(url or "").strip()
+                if not u:
+                    continue
+                unix_ts = max(0, int((int(chrome_us or 0) / 1_000_000) - 11644473600))
+                out.append({
+                    "url": u[:512],
+                    "title": (str(title or "").strip() or u)[:160],
+                    "visitedAt": unix_ts,
+                })
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    finally:
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    return out
+
+
+def _merge_history_entries(recent: List[Dict[str, Any]], disk: List[Dict[str, Any]], limit: int = 80) -> List[Dict[str, Any]]:
+    by_url: Dict[str, Dict[str, Any]] = {}
+    for item in recent + disk:
+        u = str(item.get("url") or "").strip()
+        if not u.startswith(("http://", "https://")):
+            continue
+        ts = int(item.get("visitedAt") or 0)
+        prev = by_url.get(u)
+        if prev is None or ts > int(prev.get("visitedAt") or 0):
+            by_url[u] = {
+                "url": u,
+                "title": (str(item.get("title") or "").strip() or u)[:160],
+                "visitedAt": ts,
+            }
+    merged = sorted(by_url.values(), key=lambda x: int(x.get("visitedAt") or 0), reverse=True)
+    return merged[:limit]
+
+
+def _clear_chromium_history(profile_slug: str = "default") -> bool:
+    hist_path = _chromium_history_path(profile_slug)
+    if not hist_path.is_file():
+        return True
+    try:
+        conn = sqlite3.connect(str(hist_path), timeout=0.5)
+        try:
+            conn.execute("DELETE FROM visits")
+            conn.execute("DELETE FROM urls")
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+class _NetscapeBookmarkParser(HTMLParser):
+    """Lightweight stdlib parser for Netscape Bookmark HTML exports (Chrome/Firefox/Safari)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.items: List[Dict[str, str]] = []
+        self._folder_stack: List[str] = []
+        self._pending_folder: str = ""
+        self._in_h3: bool = False
+        self._h3_buf: List[str] = []
+        self._in_a: bool = False
+        self._a_href: str = ""
+        self._a_buf: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t == "dl":
+            if self._pending_folder:
+                self._folder_stack.append(self._pending_folder)
+                self._pending_folder = ""
+            else:
+                self._folder_stack.append("")
+        elif t == "h3":
+            self._in_h3 = True
+            self._h3_buf = []
+        elif t == "a":
+            href = ""
+            for k, v in attrs:
+                if k.lower() == "href" and v:
+                    href = v.strip()
+                    break
+            if href.startswith(("http://", "https://")):
+                self._in_a = True
+                self._a_href = href
+                self._a_buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "h3" and self._in_h3:
+            self._in_h3 = False
+            name = "".join(self._h3_buf).strip()
+            if name.lower() in ("bookmarks bar", "bookmarks menu", "other bookmarks", "mobile bookmarks", "tech-web bookmarks"):
+                name = ""
+            self._pending_folder = name[:48]
+        elif t == "a" and self._in_a:
+            self._in_a = False
+            title = "".join(self._a_buf).strip() or self._a_href
+            folder = next((f for f in reversed(self._folder_stack) if f), "")
+            self.items.append({"title": title[:120], "url": self._a_href[:512], "folder": folder})
+            self._a_href = ""
+        elif t == "dl" and self._folder_stack:
+            self._folder_stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self._in_h3:
+            self._h3_buf.append(data)
+        elif self._in_a:
+            self._a_buf.append(data)
+
+
+def _export_bookmarks_netscape_html(bs_mod: Any, out_dir: Optional[Path] = None) -> Dict[str, Any]:
+    tree = bs_mod.get_bookmarks_tree() if bs_mod is not None else {"folders": [], "rootBookmarks": [], "folderBookmarks": {}}
+    target_dir = out_dir or (Path.home() / "Downloads")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = target_dir / f"tech-web-bookmarks-{stamp}.html"
+
+    lines = [
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+        '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+        "<TITLE>Tech-Web Bookmarks</TITLE>",
+        "<H1>Tech-Web Bookmarks</H1>",
+        "<DL><p>",
+    ]
+    count = 0
+    for bm in tree.get("rootBookmarks") or []:
+        u = str(bm.get("url") or "").strip()
+        if not u:
+            continue
+        title = html.escape(str(bm.get("title") or u), quote=True)
+        lines.append(f'    <DT><A HREF="{html.escape(u, quote=True)}">{title}</A>')
+        count += 1
+
+    folder_map = tree.get("folderBookmarks") or {}
+    for fld in tree.get("folders") or []:
+        fname = str(fld.get("name") or "").strip() if isinstance(fld, dict) else str(fld or "").strip()
+        if not fname:
+            continue
+        lines.append(f"    <DT><H3>{html.escape(fname, quote=True)}</H3>")
+        lines.append("    <DL><p>")
+        for bm in folder_map.get(fname) or []:
+            u = str(bm.get("url") or "").strip()
+            if not u:
+                continue
+            title = html.escape(str(bm.get("title") or u), quote=True)
+            lines.append(f'        <DT><A HREF="{html.escape(u, quote=True)}">{title}</A>')
+            count += 1
+        lines.append("    </DL><p>")
+    lines.append("</DL><p>")
+
+    tmp_path = out_path.with_suffix(".html.tmp")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(str(tmp_path), str(out_path))
+    os.chmod(str(out_path), 0o600)
+    return {"ok": True, "path": str(out_path), "filename": out_path.name, "count": count}
+
+
+def _allowed_import_roots() -> List[Path]:
+    home = Path.home()
+    return [
+        (home / "Downloads").resolve(),
+        (home / "Documents").resolve(),
+        (home / ".local" / "share" / "harbour-tech-web").resolve(),
+    ]
+
+
+def _list_bookmark_import_candidates(roots: Optional[List[Path]] = None) -> List[Dict[str, Any]]:
+    scan_dirs = roots if roots is not None else _allowed_import_roots()[:2]
+    found: List[Tuple[float, Dict[str, Any]]] = []
+    for d in scan_dirs:
+        if not d.is_dir():
+            continue
+        try:
+            for entry in os.scandir(str(d)):
+                if not entry.is_file():
+                    continue
+                low = entry.name.lower()
+                if not low.endswith((".html", ".htm", ".json")):
+                    continue
+                st = entry.stat()
+                if st.st_size <= 0 or st.st_size > 10 * 1024 * 1024:
+                    continue
+                found.append((st.st_mtime, {
+                    "name": entry.name,
+                    "path": str(Path(entry.path).resolve()),
+                    "dir": d.name,
+                    "size": int(st.st_size),
+                }))
+        except OSError:
+            continue
+    found.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in found[:15]]
+
+
+def _import_bookmarks_from_file(bs_mod: Any, raw_path: str, allowed_roots: Optional[List[Path]] = None) -> Dict[str, Any]:
+    if bs_mod is None:
+        return {"ok": False, "error": "bookmarks_store_unavailable"}
+    p_str = str(raw_path or "").strip()
+    if p_str.startswith("file://"):
+        p_str = p_str[7:]
+    if not p_str:
+        return {"ok": False, "error": "missing_path"}
+    try:
+        resolved = Path(p_str).expanduser().resolve()
+    except OSError:
+        return {"ok": False, "error": "invalid_path"}
+    raw_roots = allowed_roots if allowed_roots is not None else _allowed_import_roots()
+    roots = [Path(r).expanduser().resolve() for r in raw_roots]
+    if not any(resolved == r or r in resolved.parents for r in roots):
+        return {"ok": False, "error": "path_outside_allowed_dirs"}
+    if not resolved.is_file():
+        return {"ok": False, "error": "file_not_found"}
+    if resolved.stat().st_size > 10 * 1024 * 1024:
+        return {"ok": False, "error": "file_too_large"}
+
+    text = resolved.read_text(encoding="utf-8-sig", errors="replace")
+    parsed_items: List[Dict[str, str]] = []
+    if resolved.suffix.lower() == ".json":
+        try:
+            data = json.loads(text)
+        except Exception:
+            return {"ok": False, "error": "invalid_json"}
+        if isinstance(data, list):
+            for entry in data:
+                if isinstance(entry, dict) and str(entry.get("url") or "").startswith(("http://", "https://")):
+                    parsed_items.append({
+                        "title": str(entry.get("title") or entry.get("url") or "")[:120],
+                        "url": str(entry.get("url") or "")[:512],
+                        "folder": str(entry.get("folder") or "")[:48],
+                    })
+        elif isinstance(data, dict) and isinstance(data.get("bookmarks"), list):
+            for entry in data["bookmarks"]:
+                if isinstance(entry, dict) and str(entry.get("url") or "").startswith(("http://", "https://")):
+                    parsed_items.append({
+                        "title": str(entry.get("title") or entry.get("url") or "")[:120],
+                        "url": str(entry.get("url") or "")[:512],
+                        "folder": str(entry.get("folder") or "")[:48],
+                    })
+    else:
+        parser = _NetscapeBookmarkParser()
+        parser.feed(text)
+        parsed_items = parser.items
+
+    existing_tree = bs_mod.get_bookmarks_tree()
+    existing_urls = {
+        str(b.get("url") or "").strip().lower()
+        for b in (existing_tree.get("bookmarks") or [])
+    }
+    imported = 0
+    created_folders: Set[str] = set()
+    for item in parsed_items:
+        u = item["url"].strip()
+        if not u or u.lower() in existing_urls:
+            continue
+        existing_urls.add(u.lower())
+        fld = item.get("folder", "").strip()
+        if fld and fld not in created_folders:
+            bs_mod.create_folder(fld)
+            created_folders.add(fld)
+        res = bs_mod.add_bookmark(item.get("title") or u, u, folder=fld)
+        if res.get("ok"):
+            imported += 1
+
+    latest_tree = bs_mod.get_bookmarks_tree()
+    return {"ok": True, "imported": imported, "filename": resolved.name, **latest_tree}
 
 
 def _open_techapps_settings_window() -> Dict[str, Any]:
@@ -1136,6 +1469,17 @@ def make_handler(
             elif path == "/ext/poll":
                 cmds = ctrl.poll_commands(timeout=15.0)
                 self._send_json({"ok": True, "commands": cmds})
+            elif path == "/history":
+                is_child_prof = parental is not None and parental.get_active_chromium_profile() == "child"
+                prof_slug = "child" if is_child_prof else "default"
+                disk_items = _read_chromium_history_entries(prof_slug, limit=80)
+                merged = _merge_history_entries(ctrl.get_recent_history(), disk_items, limit=80)
+                self._send_json({"ok": True, "readOnly": is_child_prof, "items": merged})
+            elif path == "/data/import-candidates":
+                if parental is not None and parental.get_active_chromium_profile() == "child":
+                    self._send_json({"ok": False, "error": "child_mode_restricted"}, 403)
+                    return
+                self._send_json({"ok": True, "files": _list_bookmark_import_candidates()})
             elif path == "/bookmarks":
                 bs = _load_bookmarks_store()
                 is_child_prof = parental is not None and parental.get_active_chromium_profile() == "child"
@@ -1380,6 +1724,28 @@ def make_handler(
                     return
                 ch = str(body.get("channel") or "stable")
                 self._send_json(ctrl.set_update_channel(ch))
+            elif path == "/history/clear":
+                if parental is not None and parental.get_active_chromium_profile() == "child":
+                    self._send_json({"ok": False, "error": "child_mode_restricted"}, 403)
+                    return
+                ctrl.clear_recent_history()
+                db_cleared = _clear_chromium_history("default")
+                self._send_json({"ok": True, "dbCleared": db_cleared})
+            elif path == "/data/export-bookmarks":
+                if parental is not None and parental.get_active_chromium_profile() == "child":
+                    self._send_json({"ok": False, "error": "child_mode_restricted"}, 403)
+                    return
+                bs = _load_bookmarks_store()
+                if bs is None:
+                    self._send_json({"ok": False, "error": "bookmarks_store_unavailable"}, 503)
+                    return
+                self._send_json(_export_bookmarks_netscape_html(bs))
+            elif path == "/data/import-bookmarks":
+                if parental is not None and parental.get_active_chromium_profile() == "child":
+                    self._send_json({"ok": False, "error": "child_mode_restricted"}, 403)
+                    return
+                bs = _load_bookmarks_store()
+                self._send_json(_import_bookmarks_from_file(bs, str(body.get("path") or "")))
             elif path in ("/open-settings", "/open-updates"):
                 if parental is not None and parental.get_status().get("isChild"):
                     if path == "/open-updates":
@@ -1397,12 +1763,13 @@ def make_handler(
                         return
                 try:
                     env = _sailfish_session_env()
-                    if path == "/open-updates":
-                        env["TECHWEB_START_PAGE"] = "updates"
+                    requested_page = "updates" if path == "/open-updates" else str(body.get("page") or "").strip().lower()
+                    if requested_page in ("updates", "vault", "import_export"):
+                        env["TECHWEB_START_PAGE"] = requested_page
                         try:
                             flag_path = Path.home() / ".local" / "share" / "harbour-tech-web" / ".start_page"
                             flag_path.parent.mkdir(parents=True, exist_ok=True)
-                            flag_path.write_text("updates\n", encoding="utf-8")
+                            flag_path.write_text(requested_page + "\n", encoding="utf-8")
                         except OSError:
                             pass
                     subprocess.Popen(

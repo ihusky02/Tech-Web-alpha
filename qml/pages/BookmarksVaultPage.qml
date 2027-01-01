@@ -274,6 +274,21 @@ Page {
                     }
                 }
 
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: appWindow.tr("export_passwords_csv")
+                    enabled: vaultPage.passwords.length > 0
+                    onClicked: {
+                        appWindow.callBackend("export_passwords_csv", [], function(res) {
+                            if (res && res.ok) {
+                                vaultPage.showMsg(appWindow.trFmt("exported_logins", { count: res.exported, file: res.filename || "CSV" }))
+                            } else {
+                                vaultPage.showMsg((res && res.error) ? res.error : "Export failed")
+                            }
+                        })
+                    }
+                }
+
                 Repeater {
                     model: vaultPage.passwords
                     delegate: ListItem {
