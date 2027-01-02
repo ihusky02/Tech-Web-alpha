@@ -36,6 +36,11 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    import url_guard as _url_guard
+except Exception:
+    _url_guard = None
+
 # === Constants, Lockout Schedule & Child Default Bookmarks ===
 # Configures PBKDF2 parameters, lockout thresholds, blocked internal URLs, and locale-aware child bookmarks.
 APP_NAME = "harbour-tech-web"
@@ -512,9 +517,14 @@ def get_active_chromium_profile(base_dir: Optional[Path] = None) -> str:
 
 
 def is_internal_bypass_url(url: str) -> bool:
-    u = str(url or "").strip().lower()
+    if _url_guard is not None:
+        return _url_guard.is_dangerous_or_internal_url(url, allow_about_blank=True)
+    u = re.sub(r"[\x00-\x1f\x7f]+", "", str(url or "")).strip().lower()
     if not u:
         return False
+    u = urllib.parse.unquote(urllib.parse.unquote(u)).replace("\\", "/")
+    if u.startswith(("about:", "file:", "javascript:", "data:", "blob:", "devtools:", "chrome:", "chrome-untrusted:")) and u != "about:blank":
+        return True
     return any(u.startswith(pref) for pref in BLOCKED_INTERNAL_PREFIXES)
 
 
@@ -884,19 +894,30 @@ def record_visit(
         if lower in ("about:blank", "chrome://newtab/", "chrome://newtab"):
             return {"ok": True, "logged": False}
 
-        try:
-            parsed = urllib.parse.urlparse(raw_url)
-            domain = (parsed.hostname or parsed.scheme or "").lower()
-            if domain.startswith("www."):
-                domain = domain[4:]
-        except Exception:
-            domain = ""
+        parsed = None
+        scheme = ""
+        domain = ""
+        if _url_guard is not None:
+            scheme, domain = _url_guard.canonical_host_idna(raw_url)
+        else:
+            try:
+                parsed = urllib.parse.urlparse(raw_url)
+                scheme = (parsed.scheme or "").lower()
+                domain = (parsed.hostname or scheme or "").lower()
+                if domain.startswith("www."):
+                    domain = domain[4:]
+            except Exception:
+                domain = ""
 
         if not domain:
-            domain = raw_url[:64]
+            domain = (scheme or raw_url)[:64]
 
-        stored_url = raw_url[:1000] if pol.get("logFullUrl", True) else f"{parsed.scheme or 'https'}://{domain}/"
-        stored_title = re.sub(r"[\x00-\x1f\x7f]+", " ", str(title or "")).strip()[:200]
+        safe_scheme = scheme if scheme in ("http", "https") else "https"
+        stored_url = raw_url[:1000] if pol.get("logFullUrl", True) else f"{safe_scheme}://{domain}/"
+        if _url_guard is not None:
+            stored_title = _url_guard.strip_control_and_bidi(title, max_len=200)
+        else:
+            stored_title = re.sub(r"[\x00-\x1f\x7f]+", " ", str(title or "")).strip()[:200]
         st = "blocked" if status == "blocked" else "allowed"
         rsn = str(reason or "")[:80]
         now = int(time.time())

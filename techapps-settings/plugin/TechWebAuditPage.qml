@@ -303,6 +303,7 @@ Page {
                             id: domLbl
                             anchors.centerIn: parent
                             text: (modelData.domain || "-") + " (" + modelData.cnt + ")"
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeExtraSmall
                             color: Theme.primaryColor
                         }
@@ -371,6 +372,7 @@ Page {
                             width: parent.width
                             text: auditPage.contextLabel(modelData.context)
                                   + (modelData.details ? (" • " + modelData.details) : "")
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeTiny
                             color: Theme.secondaryColor
                             wrapMode: Text.Wrap
@@ -426,6 +428,7 @@ Page {
                             Label {
                                 width: parent.width * 0.58
                                 text: (modelData.status === "blocked" ? "🚫 " : "🌐 ") + (modelData.domain || "-")
+                                textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontSizeExtraSmall
                                 font.bold: true
                                 color: modelData.status === "blocked" ? "#ff6b81" : Theme.primaryColor
@@ -444,6 +447,7 @@ Page {
                             visible: (modelData.title || "").length > 0
                             width: parent.width
                             text: modelData.title || ""
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeTiny
                             color: Theme.highlightColor
                             elide: Text.ElideRight
@@ -452,6 +456,7 @@ Page {
                         Label {
                             width: parent.width
                             text: (modelData.url || "") + (modelData.reason ? (" [" + modelData.reason + "]") : "")
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeTiny
                             color: Theme.secondaryColor
                             elide: Text.ElideRight

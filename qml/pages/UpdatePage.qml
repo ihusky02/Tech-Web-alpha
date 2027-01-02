@@ -115,6 +115,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - Theme.horizontalPageMargin * 2
                 text: appWindow.latestNotes
+                textFormat: Text.PlainText
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.secondaryHighlightColor
                 wrapMode: Text.Wrap
@@ -259,6 +260,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - Theme.horizontalPageMargin * 2
                 text: updatePage.engineLogText
+                textFormat: Text.PlainText
                 font.pixelSize: Theme.fontSizeTiny
                 font.family: "monospace"
                 color: Theme.secondaryColor

@@ -178,19 +178,43 @@ async function setViewportMode(mode, reloadActive) {
 
 // === TikTok App-Trap Unwrapping & Child Profile Guards ===
 // Rewrites TikTok onelink/download redirects back to web URLs and blocks internal chrome:// pages in Child mode.
+function sanitizeTikTokHttpsUrl(candidate) {
+  try {
+    const parsed = new URL(String(candidate || "").trim());
+    const h = parsed.hostname.toLowerCase();
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password &&
+        (h === "tiktok.com" || h === "www.tiktok.com" || h === "m.tiktok.com")) {
+      return parsed.href;
+    }
+  } catch (e) {}
+  return "";
+}
+
 function resolveTikTokAppTrapUrl(u) {
   const s = String(u || "");
   if (!s) return "";
-  const isOneLink = /^https?:\/\/(?:snssdk\d*|tiktok|m|www)\.onelink\.me\//i.test(s)
-    || (/^https?:\/\/[^/]*\.onelink\.me\//i.test(s) && /tiktok|snssdk/i.test(s));
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch (e) {
+    return "";
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== "http:" && proto !== "https:") return "";
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  const isOneLinkHost = host === "onelink.me" || host.endsWith(".onelink.me");
+  const isKnownTikTokOneLink = /^(?:snssdk\d*|tiktok|m|www)\.onelink\.me$/i.test(host);
+  const isOneLink = isKnownTikTokOneLink || (isOneLinkHost && /tiktok|snssdk/i.test(parsed.href));
+  const isTikTokHost = host === "tiktok.com" || host === "www.tiktok.com" || host === "m.tiktok.com";
+  const isPlayTikTok = host === "play.google.com" && path.startsWith("/store/apps/details") && (parsed.searchParams.get("id") || "").toLowerCase() === "com.zhiliaoapp.musically";
   const isTrap = isOneLink
-    || /^https?:\/\/(?:www\.|m\.)?tiktok\.com\/(?:download(?:-link)?|activity\/download)/i.test(s)
-    || /^https?:\/\/play\.google\.com\/store\/apps\/details\?.*id=com\.zhiliaoapp\.musically/i.test(s)
-    || /^https?:\/\/(?:www\.)?tiktok\.com\/.*(?:open_app|launch_app)=1/i.test(s);
+    || (isTikTokHost && /^\/(?:download(?:-link)?|activity\/download)/i.test(path))
+    || isPlayTikTok
+    || (isTikTokHost && (parsed.searchParams.get("open_app") === "1" || parsed.searchParams.get("launch_app") === "1"));
   if (!isTrap) return "";
 
   try {
-    const parsed = new URL(s);
     const afDp = parsed.searchParams.get("af_dp") || "";
     const canonical = parsed.searchParams.get("canonical") || "";
     let keyword = parsed.searchParams.get("keyword") || parsed.searchParams.get("search_keyword") || "";
@@ -221,35 +245,54 @@ function resolveTikTokAppTrapUrl(u) {
     if (/login|signin|auth/i.test(s)) {
       return "https://www.tiktok.com/login/phone-or-email/email";
     }
-    if (/^https?:\/\/(?:www\.|m\.)?tiktok\.com\//i.test(canonical)) {
-      return canonical;
-    }
-    if (/^https?:\/\/(?:www\.|m\.)?tiktok\.com\//i.test(paramsUrl)) {
-      return paramsUrl;
-    }
+    const safeCanon = sanitizeTikTokHttpsUrl(canonical);
+    if (safeCanon) return safeCanon;
+    const safeParams = sanitizeTikTokHttpsUrl(paramsUrl);
+    if (safeParams) return safeParams;
   } catch (e) {}
   return "https://www.tiktok.com/foryou";
 }
 
-const BLOCKED_INTERNAL_PREFIXES = [
-  "chrome://settings",
-  "chrome://extensions",
-  "chrome://flags",
-  "chrome://policy",
-  "chrome://inspect",
-  "chrome://net-internals",
-  "chrome://chrome-urls",
-  "chrome-extension://",
-  "view-source:"
-];
+function canonicalizeUrlForPolicy(u) {
+  let s = String(u || "").replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, "").trim();
+  if (!s) return "";
+  try { s = s.normalize("NFKC"); } catch (e) {}
+  for (let i = 0; i < 3; i++) {
+    try {
+      const dec = decodeURIComponent(s);
+      if (dec === s) break;
+      s = dec;
+    } catch (e) {
+      break;
+    }
+  }
+  s = s.replace(/[\x00-\x1f\x7f]+/g, "").trim();
+  const qIdx = s.search(/[?#]/);
+  if (qIdx >= 0) {
+    return s.slice(0, qIdx).replace(/\\/g, "/") + s.slice(qIdx);
+  }
+  return s.replace(/\\/g, "/");
+}
 
 let polling = false;
 const lastLoggedUrlByTab = new Map();
 
 function isBlockedInternalUrl(u) {
-  if (!IS_CHILD || !BLOCK_INTERNAL || !u) return false;
-  const low = String(u).trim().toLowerCase();
-  return BLOCKED_INTERNAL_PREFIXES.some((p) => low.startsWith(p));
+  if (!u) return false;
+  const raw = String(u);
+  // Fast path for normal ASCII http(s):// tabs (avoids NFKC/decodeURIComponent GC churn on every tab update)
+  if (/^https?:\/\/[^\\\s]/i.test(raw) && !/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) {
+    return false;
+  }
+  const low = canonicalizeUrlForPolicy(raw).toLowerCase();
+  if (!low || low === "about:blank") return false;
+  if (/^(?:file|javascript|vbscript|data|blob|filesystem|chrome-extension):/.test(low)) {
+    return true;
+  }
+  if (!IS_CHILD || !BLOCK_INTERNAL) return false;
+  // In Child mode allow strictly http://, https://, and exact about:blank (CWE-180/CWE-184)
+  if (/^https?:\/\//.test(low)) return false;
+  return true;
 }
 
 // === Bridge State Sync, Command Execution & Long-Poll Loop ===
@@ -445,7 +488,8 @@ async function pollLoop() {
 
 // === Tab, Message, Keepalive & Sensor Script Registration ===
 // Reacts to tab updates, relays focus/calendar/longpress/sensor messages, and registers MAIN-world sensors.
-chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  await ensureConfigLoaded();
   const curUrl = String(info.url || (tab && tab.url) || "");
   const tiktokWebDest = curUrl ? resolveTikTokAppTrapUrl(curUrl) : "";
   if (tiktokWebDest) {
@@ -455,8 +499,8 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if ((info.status === "loading" || info.status === "complete") && /^https?:\/\//i.test(curUrl)) {
     applyTabZoom(tabId, curUrl);
   }
-  if (IS_CHILD && curUrl) {
-    if (isBlockedInternalUrl(curUrl)) {
+  if (curUrl && isBlockedInternalUrl(curUrl)) {
+    if (IS_CHILD) {
       postJson("/ext/bypass", { context: "internal_page", details: curUrl });
       postJson("/ext/visit", {
         url: curUrl,
@@ -464,9 +508,11 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
         status: "blocked",
         reason: "internal_url_blocked"
       });
-      chrome.tabs.update(tabId, { url: HOME_URL }).catch(() => {});
-      return;
     }
+    chrome.tabs.update(tabId, { url: HOME_URL }).catch(() => {});
+    return;
+  }
+  if (IS_CHILD && curUrl) {
     if ((info.status === "complete" || info.url) && /^https?:\/\//i.test(curUrl)) {
       const prev = lastLoggedUrlByTab.get(tabId) || "";
       if (info.status === "complete" || curUrl !== prev) {
@@ -487,9 +533,23 @@ chrome.tabs.onActivated.addListener(() => {
   postJson("/ext/calendar", { hasEvent: false });
   schedulePushTabsState(20);
 });
-chrome.tabs.onCreated.addListener((tab) => {
+chrome.tabs.onCreated.addListener(async (tab) => {
+  await ensureConfigLoaded();
   if (tab && typeof tab.id === "number") {
     const pending = String(tab.pendingUrl || tab.url || "");
+    if (pending && isBlockedInternalUrl(pending)) {
+      if (IS_CHILD) {
+        postJson("/ext/bypass", { context: "internal_page", details: pending });
+        postJson("/ext/visit", {
+          url: pending,
+          title: "Blocked internal page",
+          status: "blocked",
+          reason: "internal_url_blocked"
+        });
+      }
+      chrome.tabs.update(tab.id, { url: HOME_URL }).catch(() => {});
+      return;
+    }
     const tiktokWebDest = pending ? resolveTikTokAppTrapUrl(pending) : "";
     if (tiktokWebDest) {
       chrome.tabs.update(tab.id, { url: tiktokWebDest }).catch(() => {});

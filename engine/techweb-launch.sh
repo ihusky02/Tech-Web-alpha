@@ -166,11 +166,29 @@ PY
 )"
 fi
 
-# Validate URL scheme strictly (http/https/about:blank only) to prevent argument or scheme injection
-case "$URL" in
-    http://*|https://*|about:blank) ;;
-    *) URL="$SEARCH_HOME_URL" ;;
-esac
+# Validate & sanitize URL strictly (http/https/about:blank only, no control chars or raw quotes/backslashes)
+URL="$(python3 - "$URL" "$SEARCH_HOME_URL" << 'PY' 2>/dev/null || printf '%s' "$SEARCH_HOME_URL"
+import re, sys, urllib.parse
+raw, fallback = sys.argv[1], sys.argv[2]
+s = re.sub(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+", "", raw or "").strip()
+if s.lower() == "about:blank":
+    print("about:blank")
+    sys.exit(0)
+try:
+    p = urllib.parse.urlsplit(s)
+except ValueError:
+    print(fallback)
+    sys.exit(0)
+if p.scheme.lower() not in ("http", "https") or not p.hostname or any(c in p.netloc for c in (" ", "\\", '"', "'")):
+    print(fallback)
+    sys.exit(0)
+# Percent-encode characters that could confuse downstream parsers while keeping valid URLs intact
+safe_path = urllib.parse.quote(urllib.parse.unquote(p.path), safe="/:@!$&'()*+,;=-._~")
+safe_query = urllib.parse.quote(urllib.parse.unquote(p.query), safe="=&/:@!$'()*+,;?-._~%")
+safe_frag = urllib.parse.quote(urllib.parse.unquote(p.fragment), safe="/:@!$&'()*+,;=?-._~%")
+print(urllib.parse.urlunsplit((p.scheme.lower(), p.netloc, safe_path, safe_query, safe_frag)))
+PY
+)"
 
 # Enforce active Parental Control profile (child mode cannot be bypassed via --profile or WebApp shortcuts)
 IS_CHILD_BOOL="false"
@@ -693,7 +711,9 @@ txt = txt.replace('property bool isChildProfile: false', f'property bool isChild
 txt = txt.replace('property string uiLang: "en"', f'property string uiLang: {json.dumps(ui_lang or "en")}')
 txt = txt.replace('property string viewportMode: "mobile"', f'property string viewportMode: {json.dumps(ua_mode or "mobile")}')
 txt = txt.replace('property string initialTitle: "Tech-Web"', f'property string initialTitle: {json.dumps(title or "Tech-Web")}')
-txt = re.sub(r'property string initialUrl: "[^"]*"', f'property string initialUrl: {json.dumps(url)}', txt, count=1)
+# Use lambda replacement in re.sub so Python NEVER interprets backslash escapes inside json.dumps(url) (SEC-001)
+safe_initial_url = f'property string initialUrl: {json.dumps(url)}'
+txt = re.sub(r'property string initialUrl: "[^"]*"', lambda _m: safe_initial_url, txt, count=1)
 fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as f:
     f.write(txt)

@@ -69,9 +69,71 @@ def _sailfish_session_env() -> Dict[str, str]:
     return env
 
 
+_BIDI_AND_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+_MULTILINE_CTRL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+_EXT_ORIGIN_RE = re.compile(r"^chrome-extension://[a-z]{4,32}$")
+_URL_GUARD_MOD = None
+_URL_GUARD_TRIED = False
+
+
+def _load_url_guard():
+    global _URL_GUARD_MOD, _URL_GUARD_TRIED
+    if _URL_GUARD_TRIED:
+        return _URL_GUARD_MOD
+    _URL_GUARD_TRIED = True
+    here = Path(__file__).resolve().parent
+    candidates = [
+        Path.home() / ".local" / "share" / "harbour-tech-web" / "runtime" / "python" / "url_guard.py",
+        Path("/usr/share/harbour-tech-web/python/url_guard.py"),
+        here.parent / "python" / "url_guard.py",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location("techweb_url_guard", str(cand))
+                if spec and spec.loader:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    _URL_GUARD_MOD = mod
+                    return mod
+            except Exception:
+                continue
+    return None
+
+
+def _safe_http_url(raw: Any, max_len: int = 1000) -> str:
+    ug = _load_url_guard()
+    if ug is not None:
+        return ug.sanitize_http_url(str(raw or ""), max_len=max_len)
+    s = _BIDI_AND_CTRL_RE.sub("", str(raw or "")).strip()
+    try:
+        p = urllib.parse.urlsplit(s)
+        if p.scheme.lower() in ("http", "https") and p.hostname and not any(c in p.netloc for c in (" ", "\\")):
+            return s[:max_len]
+    except ValueError:
+        pass
+    return ""
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+_MULTI_SPACE_RE = re.compile(r"\s+")
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+
+
 def _clean_single(val: Any, max_len: int = 200) -> str:
-    s = _CAL_CTRL_RE.sub(" ", str(val or ""))
-    return re.sub(r"\s+", " ", s).strip()[:max_len]
+    raw = html.unescape(str(val or ""))
+    raw = _HTML_TAG_RE.sub(" ", raw)
+    s = _BIDI_AND_CTRL_RE.sub(" ", raw)
+    return _MULTI_SPACE_RE.sub(" ", s).strip()[:max_len]
+
+
+def _clean_multiline(val: Any, max_len: int = 3000) -> str:
+    raw = html.unescape(str(val or ""))
+    raw = _HTML_TAG_RE.sub(" ", raw)
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    s = _MULTILINE_CTRL_RE.sub("", raw)
+    s = _MULTI_NL_RE.sub("\n\n", s).strip()
+    return s[:max_len]
 
 
 def _gcal_stamp_to_iso(token: str) -> Tuple[str, bool]:
@@ -79,9 +141,14 @@ def _gcal_stamp_to_iso(token: str) -> Tuple[str, bool]:
     if not m:
         return ("", False)
     y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    if m.group(4) is None:
-        return (f"{y:04d}-{mo:02d}-{d:02d}", True)
-    hh, mm, ss = int(m.group(4)), int(m.group(5)), int(m.group(6) or 0)
+    try:
+        if m.group(4) is None:
+            datetime(y, mo, d)
+            return (f"{y:04d}-{mo:02d}-{d:02d}", True)
+        hh, mm, ss = int(m.group(4)), int(m.group(5)), int(m.group(6) or 0)
+        datetime(y, mo, d, hh, mm, ss)
+    except ValueError:
+        return ("", False)
     if m.group(7) == "Z":
         return (f"{y:04d}-{mo:02d}-{d:02d}T{hh:02d}:{mm:02d}:{ss:02d}Z", False)
     return (f"{y:04d}-{mo:02d}-{d:02d}T{hh:02d}:{mm:02d}:{ss:02d}", False)
@@ -90,7 +157,11 @@ def _gcal_stamp_to_iso(token: str) -> Tuple[str, bool]:
 def parse_google_calendar_url(gcal_url: str, fallback_url: str = "", source_label: str = "") -> Dict[str, Any]:
     """Parse a Google Calendar render template URL into a TechSuite calendar.draft_event v1 payload."""
     parsed = urllib.parse.urlparse(str(gcal_url or ""))
-    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+    is_valid_gcal = (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() == "calendar.google.com"
+    )
+    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False) if is_valid_gcal else {}
 
     def _q(k: str) -> str:
         vals = qs.get(k)
@@ -98,7 +169,7 @@ def parse_google_calendar_url(gcal_url: str, fallback_url: str = "", source_labe
 
     title = _clean_single(_q("text"), 180)
     location = _clean_single(_q("location"), 260)
-    details = str(_q("details") or "").strip()[:3000]
+    details = _clean_multiline(_q("details"), 3000)
     dates_raw = _q("dates")
     start_iso = ""
     end_iso = ""
@@ -117,6 +188,7 @@ def parse_google_calendar_url(gcal_url: str, fallback_url: str = "", source_labe
     elif dates_raw:
         start_iso, all_day = _gcal_stamp_to_iso(dates_raw)
 
+    safe_ref = _safe_http_url(fallback_url, 1000) or (_safe_http_url(gcal_url, 1000) if is_valid_gcal else "")
     payload: Dict[str, Any] = {
         "v": 1,
         "action": "calendar.draft_event",
@@ -126,7 +198,7 @@ def parse_google_calendar_url(gcal_url: str, fallback_url: str = "", source_labe
         "location": location,
         "description": details,
         "allDay": all_day,
-        "sourceRef": {"url": fallback_url or gcal_url},
+        "sourceRef": {"url": safe_ref},
     }
     if start_iso:
         payload["startIso"] = start_iso
@@ -141,7 +213,7 @@ def build_web_calendar_draft(raw: Dict[str, Any]) -> Dict[str, Any]:
     if ev is None and isinstance(raw.get("event"), dict):
         ev = raw["event"]
 
-    page_url = _clean_single(raw.get("url") or raw.get("pageUrl") or "", 1000)
+    page_url = _safe_http_url(raw.get("url") or raw.get("pageUrl") or "", 1000)
     page_title = _clean_single(raw.get("title") or "", 180)
     host = _clean_single(raw.get("host") or "", 80)
     if not host and page_url:
@@ -152,9 +224,13 @@ def build_web_calendar_draft(raw: Dict[str, Any]) -> Dict[str, Any]:
             host = ""
 
     if ev and ev.get("kind") == "gcal" and ev.get("gcalUrl"):
-        return parse_google_calendar_url(str(ev["gcalUrl"]), fallback_url=page_url, source_label=str(ev.get("sourceLabel") or host))
+        gcal_cand = str(ev["gcalUrl"])
+        gp = urllib.parse.urlparse(gcal_cand)
+        if gp.scheme.lower() == "https" and (gp.hostname or "").lower() == "calendar.google.com":
+            return parse_google_calendar_url(gcal_cand, fallback_url=page_url, source_label=str(ev.get("sourceLabel") or host))
 
     if ev and ev.get("title"):
+        ev_url = _safe_http_url(ev.get("url") or "", 1000) or page_url
         payload: Dict[str, Any] = {
             "v": 1,
             "action": "calendar.draft_event",
@@ -162,8 +238,8 @@ def build_web_calendar_draft(raw: Dict[str, Any]) -> Dict[str, Any]:
             "sourceLabel": _clean_single(ev.get("sourceLabel") or host or "Tech-Web", 80),
             "title": _clean_single(ev.get("title"), 180),
             "location": _clean_single(ev.get("location"), 260),
-            "description": str(ev.get("description") or "").strip()[:3000],
-            "sourceRef": {"url": _clean_single(ev.get("url") or page_url, 1000)},
+            "description": _clean_multiline(ev.get("description") or "", 3000),
+            "sourceRef": {"url": ev_url},
         }
         if ev.get("startIso"):
             payload["startIso"] = _clean_single(ev.get("startIso"), 64)
@@ -171,7 +247,7 @@ def build_web_calendar_draft(raw: Dict[str, Any]) -> Dict[str, Any]:
             payload["endIso"] = _clean_single(ev.get("endIso"), 64)
         return payload
 
-    selection = str(raw.get("selection") or "").strip()[:2000]
+    selection = _clean_multiline(raw.get("selection") or "", 2000)
     desc_parts = []
     if selection:
         desc_parts.append(selection)
@@ -405,13 +481,18 @@ def _normalize_url(raw: str) -> str:
     se = _load_search_engines()
     if se is not None:
         return se.normalize_url(raw)
-    s = (raw or "").strip()
+    s = _BIDI_AND_CTRL_RE.sub("", str(raw or "")).strip()
     if not s:
         return "https://www.google.com"
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", s):
-        return s
-    if " " not in s and "." in s:
-        return "https://" + s
+    if s.lower() == "about:blank":
+        return "about:blank"
+    safe = _safe_http_url(s, 2048)
+    if safe:
+        return safe
+    if ":" not in s and " " not in s and "." in s and "\\" not in s:
+        cand = _safe_http_url("https://" + s, 2048)
+        if cand:
+            return cand
     return "https://www.google.com/search?q=" + urllib.parse.quote_plus(s)
 
 
@@ -1014,9 +1095,9 @@ class _NetscapeBookmarkParser(HTMLParser):
             href = ""
             for k, v in attrs:
                 if k.lower() == "href" and v:
-                    href = v.strip()
+                    href = _safe_http_url(v, 512)
                     break
-            if href.startswith(("http://", "https://")):
+            if href:
                 self._in_a = True
                 self._a_href = href
                 self._a_buf = []
@@ -1061,25 +1142,25 @@ def _export_bookmarks_netscape_html(bs_mod: Any, out_dir: Optional[Path] = None)
     ]
     count = 0
     for bm in tree.get("rootBookmarks") or []:
-        u = str(bm.get("url") or "").strip()
+        u = _safe_http_url(bm.get("url") or "", 1024)
         if not u:
             continue
-        title = html.escape(str(bm.get("title") or u), quote=True)
+        title = html.escape(_clean_single(bm.get("title") or u, 160), quote=True)
         lines.append(f'    <DT><A HREF="{html.escape(u, quote=True)}">{title}</A>')
         count += 1
 
     folder_map = tree.get("folderBookmarks") or {}
     for fld in tree.get("folders") or []:
-        fname = str(fld.get("name") or "").strip() if isinstance(fld, dict) else str(fld or "").strip()
+        fname = _clean_single(fld.get("name") if isinstance(fld, dict) else fld, 64)
         if not fname:
             continue
         lines.append(f"    <DT><H3>{html.escape(fname, quote=True)}</H3>")
         lines.append("    <DL><p>")
         for bm in folder_map.get(fname) or []:
-            u = str(bm.get("url") or "").strip()
+            u = _safe_http_url(bm.get("url") or "", 1024)
             if not u:
                 continue
-            title = html.escape(str(bm.get("title") or u), quote=True)
+            title = html.escape(_clean_single(bm.get("title") or u, 160), quote=True)
             lines.append(f'        <DT><A HREF="{html.escape(u, quote=True)}">{title}</A>')
             count += 1
         lines.append("    </DL><p>")
@@ -1136,7 +1217,7 @@ def _import_bookmarks_from_file(bs_mod: Any, raw_path: str, allowed_roots: Optio
         return {"ok": False, "error": "bookmarks_store_unavailable"}
     p_str = str(raw_path or "").strip()
     if p_str.startswith("file://"):
-        p_str = p_str[7:]
+        p_str = urllib.parse.unquote(p_str[7:])
     if not p_str:
         return {"ok": False, "error": "missing_path"}
     try:
@@ -1159,21 +1240,15 @@ def _import_bookmarks_from_file(bs_mod: Any, raw_path: str, allowed_roots: Optio
             data = json.loads(text)
         except Exception:
             return {"ok": False, "error": "invalid_json"}
-        if isinstance(data, list):
-            for entry in data:
-                if isinstance(entry, dict) and str(entry.get("url") or "").startswith(("http://", "https://")):
+        entries = data if isinstance(data, list) else (data.get("bookmarks") if isinstance(data, dict) and isinstance(data.get("bookmarks"), list) else [])
+        for entry in entries:
+            if isinstance(entry, dict):
+                safe_u = _safe_http_url(entry.get("url") or "", 512)
+                if safe_u:
                     parsed_items.append({
-                        "title": str(entry.get("title") or entry.get("url") or "")[:120],
-                        "url": str(entry.get("url") or "")[:512],
-                        "folder": str(entry.get("folder") or "")[:48],
-                    })
-        elif isinstance(data, dict) and isinstance(data.get("bookmarks"), list):
-            for entry in data["bookmarks"]:
-                if isinstance(entry, dict) and str(entry.get("url") or "").startswith(("http://", "https://")):
-                    parsed_items.append({
-                        "title": str(entry.get("title") or entry.get("url") or "")[:120],
-                        "url": str(entry.get("url") or "")[:512],
-                        "folder": str(entry.get("folder") or "")[:48],
+                        "title": _clean_single(entry.get("title") or safe_u, 120),
+                        "url": safe_u,
+                        "folder": _clean_single(entry.get("folder") or "", 48),
                     })
     else:
         parser = _NetscapeBookmarkParser()
@@ -1366,7 +1441,7 @@ def make_handler(
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             origin = str(self.headers.get("Origin") or "").strip()
-            if origin.startswith("chrome-extension://"):
+            if origin.startswith("chrome-extension://") and _EXT_ORIGIN_RE.fullmatch(origin):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
             self.end_headers()
@@ -1375,23 +1450,26 @@ def make_handler(
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
 
-        def _authorize(self, method: str, path: str) -> bool:
-            # 1. Host header check prevents DNS rebinding attacks
-            host = str(self.headers.get("Host") or "").strip().lower()
-            if host:
-                if expected_port:
-                    allowed_hosts = (f"127.0.0.1:{expected_port}", f"localhost:{expected_port}")
-                    if host not in allowed_hosts:
-                        self._send_json({"ok": False, "error": "forbidden_host"}, 403)
-                        return False
-                else:
-                    if not (host.startswith("127.0.0.1") or host.startswith("localhost")):
-                        self._send_json({"ok": False, "error": "forbidden_host"}, 403)
-                        return False
+        def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
+            # Always emit JSON with charset=utf-8 and nosniff on HTTP error paths (SEC-007)
+            self._send_json({"ok": False, "error": str(message or "http_error"), "status": int(code)}, int(code))
 
-            # 2. Origin header check blocks cross-origin web pages (only chrome-extension:// or no Origin allowed)
+        def _authorize(self, method: str, path: str) -> bool:
+            # 1. Host header check prevents DNS rebinding attacks (require Host when expected_port is set)
+            host = str(self.headers.get("Host") or "").strip().lower()
+            if expected_port:
+                allowed_hosts = (f"127.0.0.1:{expected_port}", f"localhost:{expected_port}")
+                if not host or host not in allowed_hosts:
+                    self._send_json({"ok": False, "error": "forbidden_host"}, 403)
+                    return False
+            elif host:
+                if not (host.startswith("127.0.0.1") or host.startswith("localhost")):
+                    self._send_json({"ok": False, "error": "forbidden_host"}, 403)
+                    return False
+
+            # 2. Origin header check blocks cross-origin web pages (strict chrome-extension://<id> only)
             origin = str(self.headers.get("Origin") or "").strip()
-            if origin and not origin.startswith("chrome-extension://"):
+            if origin and not (origin.startswith("chrome-extension://") and _EXT_ORIGIN_RE.fullmatch(origin)):
                 self._send_json({"ok": False, "error": "forbidden_origin"}, 403)
                 return False
 
@@ -1416,29 +1494,45 @@ def make_handler(
             self._send_json({"ok": False, "error": "invalid_token"}, 403)
             return False
 
-        def _read_json(self) -> Dict[str, Any]:
-            n = int(self.headers.get("Content-Length") or "0")
-            if n <= 0 or n > 65536:
+        def _read_json(self) -> Optional[Dict[str, Any]]:
+            raw_len = str(self.headers.get("Content-Length") or "0").strip()
+            try:
+                n = int(raw_len)
+            except ValueError:
+                self._send_json({"ok": False, "error": "invalid_content_length"}, 400)
+                return None
+            if n < 0 or n > 65536:
+                self._send_json({"ok": False, "error": "payload_too_large"}, 413)
+                return None
+            if n == 0:
                 return {}
             raw = self.rfile.read(n)
             try:
-                return json.loads(raw.decode("utf-8", errors="replace"))
+                decoded = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                self._send_json({"ok": False, "error": "invalid_utf8"}, 400)
+                return None
+            try:
+                obj = json.loads(decoded)
+                return obj if isinstance(obj, dict) else {}
             except Exception:
-                return {}
+                self._send_json({"ok": False, "error": "invalid_json"}, 400)
+                return None
 
         def do_OPTIONS(self) -> None:
             origin = str(self.headers.get("Origin") or "").strip()
             host = str(self.headers.get("Host") or "").strip().lower()
-            host_ok = (not host) or (
-                host in (f"127.0.0.1:{expected_port}", f"localhost:{expected_port}")
+            host_ok = (
+                bool(host) and host in (f"127.0.0.1:{expected_port}", f"localhost:{expected_port}")
                 if expected_port
-                else (host.startswith("127.0.0.1") or host.startswith("localhost"))
+                else ((not host) or host.startswith("127.0.0.1") or host.startswith("localhost"))
             )
-            if host_ok and origin.startswith("chrome-extension://"):
+            if host_ok and origin.startswith("chrome-extension://") and _EXT_ORIGIN_RE.fullmatch(origin):
                 self.send_response(204)
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-TechWeb-Token")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Vary", "Origin")
                 self.end_headers()
                 return
@@ -1543,11 +1637,40 @@ def make_handler(
             else:
                 self._send_json({"ok": False, "error": "Not found"}, 404)
 
+        def _check_nav_url_allowed(self, raw_url: str) -> Tuple[bool, str]:
+            """Canonicalize and validate navigation URL across /navigate, /open-app, and /newtab (SEC-002/SEC-003)."""
+            raw_s = str(raw_url or "").strip()
+            ug = _load_url_guard()
+            is_dangerous = ug.is_dangerous_or_internal_url(raw_s, allow_about_blank=True) if ug is not None else False
+            if parental is not None:
+                pst = parental.get_status()
+                if pst.get("isChild") and pst.get("blockInternalPages") and (is_dangerous or parental.is_internal_bypass_url(raw_s)):
+                    parental.record_bypass_attempt("internal_page", details=raw_s[:300])
+                    parental.record_visit(raw_s[:300], title="Blocked internal page", status="blocked", reason="internal_url_blocked")
+                    self._send_json({"ok": False, "blocked": True, "reason": "internal_url_blocked"})
+                    return (False, "")
+            # Even in Adult mode, block dangerous non-HTTP(S) schemes (file://, javascript:, data:, chrome-extension://)
+            # that could read /techweb-ext/config.json or execute script in tab context.
+            if raw_s and is_dangerous:
+                self._send_json({"ok": False, "blocked": True, "reason": "disallowed_url_scheme"}, 400)
+                return (False, "")
+            nav_url = _normalize_url(raw_s)
+            if parental is not None:
+                pst = parental.get_status()
+                if pst.get("isChild") and pst.get("blockInternalPages") and parental.is_internal_bypass_url(nav_url):
+                    parental.record_bypass_attempt("internal_page", details=nav_url)
+                    parental.record_visit(nav_url, title="Blocked internal page", status="blocked", reason="internal_url_blocked")
+                    self._send_json({"ok": False, "blocked": True, "reason": "internal_url_blocked"})
+                    return (False, "")
+            return (True, nav_url)
+
         def do_POST(self) -> None:
             path = urllib.parse.urlparse(self.path).path
             if not self._authorize("POST", path):
                 return
             body = self._read_json()
+            if body is None:
+                return
             if path == "/ext/state":
                 ctrl.update_state(body)
                 self._send_json({"ok": True})
@@ -1623,19 +1746,17 @@ def make_handler(
                 self._send_json(dispatch_to_tech_calendar(draft))
             elif path == "/navigate":
                 power.wake_renderers()
-                nav_url = _normalize_url(str(body.get("url") or ""))
-                if parental is not None:
-                    pst = parental.get_status()
-                    if pst.get("isChild") and pst.get("blockInternalPages") and parental.is_internal_bypass_url(nav_url):
-                        parental.record_bypass_attempt("internal_page", details=nav_url)
-                        parental.record_visit(nav_url, title="Blocked internal page", status="blocked", reason="internal_url_blocked")
-                        self._send_json({"ok": False, "blocked": True, "reason": "internal_url_blocked"})
-                        return
+                allowed, nav_url = self._check_nav_url_allowed(str(body.get("url") or ""))
+                if not allowed:
+                    return
                 ctrl.push_command({"action": "navigate", "url": nav_url})
                 self._send_json({"ok": True})
             elif path == "/open-app":
                 power.wake_renderers()
-                ctrl.push_command({"action": "openapp", "url": _normalize_url(str(body.get("url") or ""))})
+                allowed, nav_url = self._check_nav_url_allowed(str(body.get("url") or ""))
+                if not allowed:
+                    return
+                ctrl.push_command({"action": "openapp", "url": nav_url})
                 self._send_json({"ok": True})
             elif path == "/back":
                 power.wake_renderers()
@@ -1848,7 +1969,10 @@ def make_handler(
                 self._send_json(bs.delete_folder(key))
             elif path == "/newtab":
                 raw_new_url = str(body.get("url") or "").strip()
-                ctrl.push_command({"action": "newtab", "url": _normalize_url(raw_new_url)})
+                allowed, nav_url = self._check_nav_url_allowed(raw_new_url)
+                if not allowed:
+                    return
+                ctrl.push_command({"action": "newtab", "url": nav_url})
                 self._send_json({"ok": True})
             elif path == "/switchtab":
                 ctrl.push_command({"action": "switchtab", "id": str(body.get("id") or "")})

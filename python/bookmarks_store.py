@@ -20,11 +20,17 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+try:
+    import url_guard as _url_guard
+except Exception:
+    _url_guard = None
+
 # === Constants & Default Seed Bookmarks ===
 # Declares URL/control-character regexes and initial bookmarks created on first launch.
 APP_NAME = "harbour-tech-web"
-_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
-_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_HTTP_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+_ANY_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
 
 DEFAULT_BOOKMARKS: List[Dict[str, Any]] = [
     {
@@ -103,14 +109,26 @@ def _clean_text(val: Any, max_len: int = 64) -> str:
 
 
 def _clean_url(raw: str) -> str:
-    s = (raw or "").strip()
+    s = _CTRL_RE.sub("", str(raw or "")).strip()
     if not s:
         return ""
-    if _SCHEME_RE.match(s):
-        return s
+    if _url_guard is not None and _url_guard.is_dangerous_or_internal_url(s, allow_about_blank=False):
+        return ""
+    if _HTTP_SCHEME_RE.match(s):
+        if _url_guard is not None:
+            return _url_guard.sanitize_http_url(s)
+        try:
+            p = urllib.parse.urlsplit(s)
+            return s if p.scheme.lower() in ("http", "https") and p.hostname else ""
+        except ValueError:
+            return ""
+    if _ANY_SCHEME_RE.match(s):
+        # Reject non-HTTP(S) schemes (javascript:, file:, data:, chrome:, etc.)
+        return ""
     if " " not in s and "." in s:
-        return "https://" + s
-    return "https://" + urllib.parse.quote(s, safe="/:@?&=#%+-._~")
+        cand = "https://" + s
+        return _url_guard.sanitize_http_url(cand) if _url_guard is not None else cand
+    return ""
 
 
 def _load_bookmarks_raw(base_dir: Optional[Path] = None) -> List[Dict[str, Any]]:

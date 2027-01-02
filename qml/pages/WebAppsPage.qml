@@ -162,6 +162,7 @@ Page {
                         Label {
                             width: parent.width
                             text: modelData.name + (modelData.hasShortcut ? " ★" : "")
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeMedium
                             color: Theme.primaryColor
                             truncationMode: TruncationMode.Fade
@@ -170,6 +171,7 @@ Page {
                         Label {
                             width: parent.width
                             text: modelData.url + " • " + (modelData.ua || "mobile")
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeExtraSmall
                             color: Theme.secondaryColor
                             truncationMode: TruncationMode.Fade

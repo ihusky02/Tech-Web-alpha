@@ -1200,20 +1200,28 @@
               flattenJsonLd(JSON.parse(raw), found);
             } catch (e) {}
           }
+          function stripCalText(v, maxLen) {
+            const raw = String(v || "").replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ");
+            // Decode entities safely in detached textarea/text-only pass without executing scripts
+            const decoded = raw.replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&amp;/gi, "&").replace(/&quot;/gi, '"').replace(/&#x3c;/gi, "<").replace(/&#x3e;/gi, ">").replace(/&#60;/g, "<").replace(/&#62;/g, ">");
+            return decoded.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+          }
           for (let i = 0; i < found.length; i++) {
             const ev = found[i];
-            const name = String(ev.name || (ev.reservationFor && ev.reservationFor.name) || "").trim();
-            const start = String(ev.startDate || ev.checkinTime || (ev.reservationFor && ev.reservationFor.departureTime) || "").trim();
-            const end = String(ev.endDate || ev.checkoutTime || (ev.reservationFor && ev.reservationFor.arrivalTime) || "").trim();
+            const name = stripCalText(ev.name || (ev.reservationFor && ev.reservationFor.name) || "", 180);
+            const start = stripCalText(ev.startDate || ev.checkinTime || (ev.reservationFor && ev.reservationFor.departureTime) || "", 40);
+            const end = stripCalText(ev.endDate || ev.checkoutTime || (ev.reservationFor && ev.reservationFor.arrivalTime) || "", 40);
             if (name && start) {
+              const rawEvUrl = String(ev.url || "").trim();
+              const safeEvUrl = /^https?:\/\//i.test(rawEvUrl) ? rawEvUrl : String(location.href || "");
               return {
                 kind: "jsonld",
-                title: name.slice(0, 180),
-                startIso: start.slice(0, 40),
-                endIso: end.slice(0, 40),
-                location: extractLocation(ev.location || (ev.reservationFor && ev.reservationFor.location)),
-                description: String(ev.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200),
-                url: String(ev.url || location.href || "").slice(0, 800),
+                title: name,
+                startIso: start,
+                endIso: end,
+                location: stripCalText(extractLocation(ev.location || (ev.reservationFor && ev.reservationFor.location)), 240),
+                description: stripCalText(ev.description || "", 1200),
+                url: safeEvUrl.slice(0, 800),
                 sourceLabel: host
               };
             }
@@ -1394,12 +1402,25 @@
   // TikTok in-browser search & login helper: block onelink.me / app-store / intent hijacks & keep UI inside viewport
   try {
     if (window === window.top && /(?:^|\.)tiktok\.com$/i.test(String(location.hostname || ""))) {
-      const APP_TRAP_RE = /^(?:intent|snssdk\d*|tiktok|musically|market):\/\/|play\.google\.com\/store\/apps\/details\?.*id=com\.zhiliaoapp|tiktok\.com\/download(?:-link)?|\.onelink\.me\//i;
+      function isTrapHref(href) {
+        const s = String(href || "");
+        if (/^(?:intent|snssdk\d*|tiktok|musically|market):\/\//i.test(s)) return true;
+        try {
+          const parsed = new URL(s);
+          const h = parsed.hostname.toLowerCase();
+          const p = parsed.pathname.toLowerCase();
+          if (h === "onelink.me" || h.endsWith(".onelink.me")) return true;
+          if (h === "play.google.com" && p.startsWith("/store/apps/details") && (parsed.searchParams.get("id") || "").toLowerCase().indexOf("com.zhiliaoapp") === 0) return true;
+          if ((h === "tiktok.com" || h === "www.tiktok.com" || h === "m.tiktok.com") && /^\/download(?:-link)?/i.test(p)) return true;
+        } catch (e) {}
+        return false;
+      }
 
       function resolveTrapDest(href, txt) {
         try {
-          if (/\.onelink\.me\//i.test(href)) {
-            const parsed = new URL(href);
+          const parsed = new URL(String(href || ""));
+          const h = parsed.hostname.toLowerCase();
+          if (h === "onelink.me" || h.endsWith(".onelink.me")) {
             const afDp = parsed.searchParams.get("af_dp") || "";
             let kw = parsed.searchParams.get("keyword") || parsed.searchParams.get("search_keyword") || "";
             if (afDp && afDp.indexOf("?") >= 0) {
@@ -1439,7 +1460,7 @@
         if (!el) return;
         const href = String(el.getAttribute("href") || el.href || "");
         const txt = String(el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
-        if (href && APP_TRAP_RE.test(href)) {
+        if (href && isTrapHref(href)) {
           ev.preventDefault();
           ev.stopPropagation();
           const dest = resolveTrapDest(href, txt);

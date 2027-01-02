@@ -222,6 +222,7 @@ Page {
                                 id: bmCardLabel
                                 anchors.centerIn: parent
                                 text: modelData.title || modelData.url
+                                textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: Theme.primaryColor
                             }

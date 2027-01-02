@@ -96,7 +96,11 @@ export async function runSync(interactive = false) {
 
   // Add any remote-only Sailfish bookmarks into a "Tech-Web (Sailfish)" folder in Chrome
   const chromeUrls = new Set(chromeBms.map((b) => b.url));
-  const toImport = mergedBms.filter((b) => !b.deleted && !chromeUrls.has(b.url));
+  const toImport = mergedBms.filter((b) => {
+    if (!b || b.deleted) return false;
+    const u = String(b.url || "").replace(/[\x00-\x1f\x7f]+/g, "").trim();
+    return /^https?:\/\//i.test(u) && !chromeUrls.has(u);
+  });
   if (toImport.length > 0) {
     const existing = await chrome.bookmarks.search({ title: "Tech-Web (Sailfish)" });
     let folder = existing.find((x) => !x.url);
@@ -104,7 +108,9 @@ export async function runSync(interactive = false) {
       folder = await chrome.bookmarks.create({ title: "Tech-Web (Sailfish)" });
     }
     for (const bm of toImport) {
-      await chrome.bookmarks.create({ parentId: folder.id, title: bm.title, url: bm.url });
+      const cleanUrl = String(bm.url || "").replace(/[\x00-\x1f\x7f]+/g, "").trim();
+      if (!/^https?:\/\//i.test(cleanUrl)) continue;
+      await chrome.bookmarks.create({ parentId: folder.id, title: bm.title, url: cleanUrl });
     }
   }
 

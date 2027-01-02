@@ -128,6 +128,7 @@ Page {
                         Label {
                             width: parent.width
                             text: modelData.title || modelData.url
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeSmall
                             color: Theme.primaryColor
                             truncationMode: TruncationMode.Fade
@@ -135,6 +136,7 @@ Page {
                         Label {
                             width: parent.width
                             text: modelData.url || ""
+                            textFormat: Text.PlainText
                             font.pixelSize: Theme.fontSizeExtraSmall
                             color: Theme.secondaryColor
                             truncationMode: TruncationMode.Fade
@@ -329,6 +331,7 @@ Page {
                             Label {
                                 width: parent.width
                                 text: modelData.name || modelData.url || "Login"
+                                textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: Theme.primaryColor
                                 truncationMode: TruncationMode.Fade
@@ -336,6 +339,7 @@ Page {
                             Label {
                                 width: parent.width
                                 text: (modelData.username || "") + " • ••••••••"
+                                textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontSizeExtraSmall
                                 color: Theme.secondaryColor
                                 truncationMode: TruncationMode.Fade

@@ -101,29 +101,44 @@
     }
 
     // Prevent TikTok / social sites from breaking search & login with intent://, snssdk1233://, or onelink.me traps
+    const NativeURL = window.URL;
+    const NativeURLSearchParams = window.URLSearchParams;
     const APP_SCHEME_RE = /^(?:intent|snssdk\d*|tiktok|musically|market):\/\//i;
-    const ONELINK_TRAP_RE = /^https?:\/\/(?:snssdk\d*|tiktok|m|www)\.onelink\.me\//i;
     function resolveTikTokTrap(rawUrl) {
       const s = String(rawUrl || "");
       try {
-        if (ONELINK_TRAP_RE.test(s) || (/\.onelink\.me\//i.test(s) && /tiktok|snssdk/i.test(s))) {
-          const parsed = new URL(s);
-          const afDp = parsed.searchParams.get("af_dp") || "";
-          let kw = parsed.searchParams.get("keyword") || parsed.searchParams.get("search_keyword") || "";
-          if (afDp && afDp.indexOf("?") >= 0) {
-            const dp = new URLSearchParams(afDp.slice(afDp.indexOf("?") + 1));
-            if (!kw) kw = dp.get("keyword") || dp.get("search_keyword") || "";
+        if (/^https?:\/\//i.test(s)) {
+          const parsed = new NativeURL(s);
+          const host = parsed.hostname.toLowerCase();
+          const isOneLinkHost = host === "onelink.me" || host.endsWith(".onelink.me");
+          const isKnownTikTokOneLink = /^(?:snssdk\d*|tiktok|m|www)\.onelink\.me$/i.test(host);
+          if (isKnownTikTokOneLink || (isOneLinkHost && /tiktok|snssdk/i.test(parsed.href))) {
+            const afDp = parsed.searchParams.get("af_dp") || "";
+            let kw = parsed.searchParams.get("keyword") || parsed.searchParams.get("search_keyword") || "";
+            if (afDp && afDp.indexOf("?") >= 0) {
+              const dp = new NativeURLSearchParams(afDp.slice(afDp.indexOf("?") + 1));
+              if (!kw) kw = dp.get("keyword") || dp.get("search_keyword") || "";
+            }
+            if (kw) return "https://www.tiktok.com/search?q=" + encodeURIComponent(kw);
+            if (/search/i.test(afDp)) return "https://www.tiktok.com/search";
+            if (/login|signin|auth/i.test(afDp) || /login|signin|auth/i.test(s)) return "https://www.tiktok.com/login/phone-or-email/email";
+            const canon = parsed.searchParams.get("canonical") || "";
+            if (canon) {
+              try {
+                const cu = new NativeURL(canon);
+                const ch = cu.hostname.toLowerCase();
+                if (cu.protocol === "https:" && !cu.username && !cu.password &&
+                    (ch === "tiktok.com" || ch === "www.tiktok.com" || ch === "m.tiktok.com")) {
+                  return cu.href;
+                }
+              } catch (e) {}
+            }
+            return "https://www.tiktok.com/foryou";
           }
-          if (kw) return "https://www.tiktok.com/search?q=" + encodeURIComponent(kw);
-          if (/search/i.test(afDp)) return "https://www.tiktok.com/search";
-          if (/login|signin|auth/i.test(afDp) || /login|signin|auth/i.test(s)) return "https://www.tiktok.com/login/phone-or-email/email";
-          const canon = parsed.searchParams.get("canonical") || "";
-          if (/^https?:\/\/(?:www\.|m\.)?tiktok\.com\//i.test(canon)) return canon;
-          return "https://www.tiktok.com/foryou";
         }
         if (APP_SCHEME_RE.test(s)) {
           if (/^snssdk\d*:\/\/search/i.test(s) && s.indexOf("?") >= 0) {
-            const dp = new URLSearchParams(s.slice(s.indexOf("?") + 1));
+            const dp = new NativeURLSearchParams(s.slice(s.indexOf("?") + 1));
             const kw = dp.get("keyword") || dp.get("search_keyword") || "";
             if (kw) return "https://www.tiktok.com/search?q=" + encodeURIComponent(kw);
             return "https://www.tiktok.com/search";

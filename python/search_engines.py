@@ -131,7 +131,13 @@ SEARCH_ENGINES: List[Dict[str, Any]] = [
 ]
 
 _ENGINE_BY_ID: Dict[str, Dict[str, Any]] = {e["id"]: e for e in SEARCH_ENGINES}
-_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_HTTP_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+
+try:
+    import url_guard as _url_guard
+except Exception:
+    _url_guard = None
 
 
 # === Settings Persistence Helpers ===
@@ -253,11 +259,27 @@ def build_search_url(query: str, engine_id: Optional[str] = None, base_dir: Opti
 
 
 def normalize_url(raw: str, engine_id: Optional[str] = None, base_dir: Optional[Path] = None) -> str:
-    s = (raw or "").strip()
+    s = _CTRL_RE.sub("", str(raw or "")).strip()
     if not s:
         return get_home_url(engine_id=engine_id, base_dir=base_dir)
-    if _SCHEME_RE.match(s):
-        return s
-    if " " not in s and "." in s:
-        return "https://" + s
+    if s.lower() == "about:blank":
+        return "about:blank"
+    # Strict allowlist: only valid http:// or https:// URLs pass directly; dangerous/encoded
+    # schemes (javascript://%0a..., file://..., data:...) fall back safely to search queries.
+    if _HTTP_SCHEME_RE.match(s):
+        if _url_guard is not None:
+            safe = _url_guard.sanitize_http_url(s)
+            if safe:
+                return safe
+        else:
+            try:
+                p = urllib.parse.urlsplit(s)
+                if p.scheme.lower() in ("http", "https") and p.hostname:
+                    return s
+            except ValueError:
+                pass
+    if ":" not in s and " " not in s and "." in s and "\\" not in s:
+        cand = "https://" + s
+        if _url_guard is None or _url_guard.is_safe_http_url(cand):
+            return cand
     return build_search_url(s, engine_id=engine_id, base_dir=base_dir)

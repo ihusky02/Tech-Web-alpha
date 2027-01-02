@@ -44,6 +44,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    import url_guard as _url_guard
+except Exception:
+    _url_guard = None
+
+try:
     import pyotherside  # type: ignore
 except ImportError:
     pyotherside = None
@@ -1022,12 +1027,18 @@ def _export_bookmarks_to_chromium(profile_slug: str = "default") -> None:
 def normalize_url(raw: str) -> str:
     if search_engines is not None:
         return search_engines.normalize_url(raw)
-    s = (raw or "").strip()
+    s = re.sub(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+", "", str(raw or "")).strip()
     if not s:
         return "https://www.google.com"
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", s):
-        return s
-    if " " not in s and "." in s:
+    if s.lower() == "about:blank":
+        return "about:blank"
+    try:
+        p = urllib.parse.urlsplit(s)
+        if p.scheme.lower() in ("http", "https") and p.hostname and not any(c in p.netloc for c in (" ", "\\")):
+            return s
+    except ValueError:
+        pass
+    if ":" not in s and " " not in s and "." in s and "\\" not in s:
         return "https://" + s
     return "https://www.google.com/search?q=" + urllib.parse.quote_plus(s)
 
@@ -1127,7 +1138,16 @@ def _sanitize_desktop_text(raw: str, max_len: int = 120) -> str:
 
 def save_webapp(name: str, url: str, ua: str = "mobile", category: str = "WebApp", pinned: bool = True) -> Dict[str, Any]:
     clean_name = _sanitize_desktop_text(name, max_len=80)
-    clean_url = normalize_url(url)
+    raw_url = str(url or "").strip()
+    if _url_guard is not None:
+        if _url_guard.is_dangerous_or_internal_url(raw_url, allow_about_blank=False):
+            return {"ok": False, "error": "WebApp URL must use http:// or https://"}
+        raw_clean = _url_guard.strip_control_and_bidi(raw_url)
+    else:
+        raw_clean = re.sub(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+", "", raw_url).strip()
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw_clean) and not re.match(r"^https?://", raw_clean, re.IGNORECASE):
+        return {"ok": False, "error": "WebApp URL must use http:// or https://"}
+    clean_url = normalize_url(raw_clean)
     if not clean_name:
         return {"ok": False, "error": "WebApp name is required"}
     if not re.match(r"^https?://", clean_url, re.IGNORECASE):
@@ -1443,22 +1463,47 @@ def delete_password(pw_id: str) -> Dict[str, Any]:
         return {"ok": True}
 
 
-def import_chrome_passwords_csv(csv_path_or_content: str) -> Dict[str, Any]:
+def import_chrome_passwords_csv(csv_path_or_content: str, allowed_roots: Optional[List[Path]] = None) -> Dict[str, Any]:
     """Import passwords exported from Google Chrome (CSV columns: name,url,username,password,note)."""
     with _VAULT_LOCK:
         if _UNLOCKED_PASSWORD is None:
             return {"ok": False, "error": "Unlock vault first before importing CSV"}
         raw = (csv_path_or_content or "").strip()
         if raw.startswith("file://"):
-            raw = raw[7:]
+            raw = urllib.parse.unquote(raw[7:])
         text = ""
-        if raw and "\n" not in raw and Path(raw).is_file():
-            text = Path(raw).read_text(encoding="utf-8-sig", errors="replace")
+        if raw and "\n" not in raw:
+            cand = Path(raw).expanduser()
+            if cand.exists():
+                try:
+                    resolved = cand.resolve()
+                except OSError:
+                    return {"ok": False, "error": "Invalid CSV path"}
+                roots = [
+                    Path(r).expanduser().resolve()
+                    for r in (allowed_roots if allowed_roots is not None else [
+                        Path.home() / "Downloads",
+                        Path.home() / "Documents",
+                        USER_DATA_DIR,
+                    ])
+                ]
+                if not any(resolved == r or r in resolved.parents for r in roots):
+                    return {"ok": False, "error": "CSV path outside allowed directories"}
+                if not resolved.is_file():
+                    return {"ok": False, "error": "CSV file not found"}
+                if resolved.stat().st_size > 10 * 1024 * 1024:
+                    return {"ok": False, "error": "CSV file exceeds 10 MB limit"}
+                text = resolved.read_text(encoding="utf-8-sig", errors="replace")
+            else:
+                text = raw
         else:
+            if len(raw.encode("utf-8", errors="ignore")) > 10 * 1024 * 1024:
+                return {"ok": False, "error": "CSV input exceeds 10 MB limit"}
             text = raw
         if not text:
             return {"ok": False, "error": "Empty CSV input"}
 
+        ctrl_re = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
         reader = csv.DictReader(io.StringIO(text))
         existing_keys = {
             (p.get("url", ""), p.get("username", ""))
@@ -1468,11 +1513,19 @@ def import_chrome_passwords_csv(csv_path_or_content: str) -> Dict[str, Any]:
         added = 0
         now = int(time.time())
         for row in reader:
-            url = (row.get("url") or row.get("URL") or "").strip()
-            user = (row.get("username") or row.get("Username") or "").strip()
-            pw = (row.get("password") or row.get("Password") or "").strip()
-            name = (row.get("name") or row.get("Name") or url or "Login").strip()
-            note = (row.get("note") or row.get("Note") or "").strip()
+            raw_url = ctrl_re.sub("", (row.get("url") or row.get("URL") or "")).strip()
+            url = ""
+            if raw_url:
+                try:
+                    pu = urllib.parse.urlsplit(raw_url)
+                    if pu.scheme.lower() in ("http", "https") and pu.hostname:
+                        url = raw_url[:512]
+                except ValueError:
+                    url = ""
+            user = ctrl_re.sub("", (row.get("username") or row.get("Username") or "")).strip()[:256]
+            pw = (row.get("password") or row.get("Password") or "").strip()[:512]
+            name = ctrl_re.sub(" ", (row.get("name") or row.get("Name") or url or "Login")).strip()[:160]
+            note = ctrl_re.sub(" ", (row.get("note") or row.get("Note") or "")).strip()[:512]
             if not pw and not user:
                 continue
             key = (url, user)
@@ -2635,6 +2688,8 @@ def probe_drm_support() -> Dict[str, Any]:
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 

@@ -1454,6 +1454,7 @@ WaylandCompositor {
                                         width: parent.width - 44 * hostWin.s
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: modelData.title || compositor.displayHost(modelData.url)
+                                        textFormat: Text.PlainText
                                         color: "#e6f1ff"
                                         font.pixelSize: 13 * hostWin.s
                                         elide: Text.ElideRight
@@ -1709,6 +1710,7 @@ WaylandCompositor {
                                 text: compositor.activeBookmarkFolder.length > 0
                                       ? ("📁  " + compositor.activeBookmarkFolder)
                                       : ("★  " + compositor.t("Zakładki", "Bookmarks", "Lesezeichen", "Favoris", "Marcadores"))
+                                textFormat: Text.PlainText
                                 color: "#e8f4ff"
                                 font.pixelSize: 16 * hostWin.s
                                 font.bold: true
@@ -1759,6 +1761,7 @@ WaylandCompositor {
                             visible: compositor.bmStatusToast.length > 0
                             width: parent.width
                             text: compositor.bmStatusToast
+                            textFormat: Text.PlainText
                             color: "#2ee59d"
                             font.pixelSize: 12 * hostWin.s
                             wrapMode: Text.Wrap
@@ -1865,6 +1868,7 @@ WaylandCompositor {
                                     text: compositor.bmFolderNameInput.length > 0
                                           ? (compositor.bmFolderNameInput + (compositor.bmInputTarget === "folderName" ? "|" : ""))
                                           : compositor.t("Nazwa folderu (np. Praca, Muzyka)...", "Folder name (e.g. Work, Music)...")
+                                    textFormat: Text.PlainText
                                     color: compositor.bmFolderNameInput.length > 0 ? "#ffffff" : "#6c86ad"
                                     font.pixelSize: 14 * hostWin.s
                                     elide: Text.ElideLeft
@@ -1948,6 +1952,7 @@ WaylandCompositor {
                                     text: compositor.bmPageTitleInput.length > 0
                                           ? (compositor.bmPageTitleInput + (compositor.bmInputTarget === "pageTitle" ? "|" : ""))
                                           : compositor.t("Nazwa strony (opcjonalnie)...", "Page title (optional)...")
+                                    textFormat: Text.PlainText
                                     color: compositor.bmPageTitleInput.length > 0 ? "#ffffff" : "#6c86ad"
                                     font.pixelSize: 13 * hostWin.s
                                     elide: Text.ElideLeft
@@ -1974,6 +1979,7 @@ WaylandCompositor {
                                     text: compositor.bmPageUrlInput.length > 0
                                           ? (compositor.bmPageUrlInput + (compositor.bmInputTarget === "pageUrl" ? "|" : ""))
                                           : compositor.t("Adres URL (np. onet.pl)...", "URL (e.g. example.com)...")
+                                    textFormat: Text.PlainText
                                     color: compositor.bmPageUrlInput.length > 0 ? "#ffffff" : "#6c86ad"
                                     font.pixelSize: 13 * hostWin.s
                                     elide: Text.ElideLeft
@@ -2024,6 +2030,7 @@ WaylandCompositor {
                                             id: fldPickLbl
                                             anchors.centerIn: parent
                                             text: "📁 " + modelData.name
+                                            textFormat: Text.PlainText
                                             color: compositor.bmPageFolderChoice === modelData.name ? "#2ee59d" : "#cfe4ff"
                                             font.pixelSize: 11 * hostWin.s
                                             font.bold: compositor.bmPageFolderChoice === modelData.name
@@ -2089,6 +2096,7 @@ WaylandCompositor {
                             Text {
                                 width: parent.width
                                 text: compositor.t("Przenieś stronę: ", "Move page: ") + (compositor.bmMoveTarget ? compositor.bmMoveTarget.title : "")
+                                textFormat: Text.PlainText
                                 color: "#00e5ff"
                                 font.pixelSize: 13 * hostWin.s
                                 font.bold: true
@@ -2130,6 +2138,7 @@ WaylandCompositor {
                                     Text {
                                         anchors.centerIn: parent
                                         text: "📁  " + modelData.name
+                                        textFormat: Text.PlainText
                                         color: "#2ee59d"
                                         font.pixelSize: 13 * hostWin.s
                                         font.bold: true
@@ -2199,6 +2208,7 @@ WaylandCompositor {
                                     Text {
                                         width: parent.width
                                         text: compositor.bmPageTitleInput || compositor.displayHost(compositor.bmPageUrlInput)
+                                        textFormat: Text.PlainText
                                         color: "#ffffff"
                                         font.pixelSize: 13 * hostWin.s
                                         font.bold: true
@@ -2208,6 +2218,7 @@ WaylandCompositor {
                                     Text {
                                         width: parent.width
                                         text: compositor.bmPageUrlInput
+                                        textFormat: Text.PlainText
                                         color: "#7f9bc2"
                                         font.pixelSize: 10 * hostWin.s
                                         elide: Text.ElideRight
@@ -2262,6 +2273,7 @@ WaylandCompositor {
                                         anchors.rightMargin: 8 * hostWin.s
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: "📁  " + modelData.name
+                                        textFormat: Text.PlainText
                                         color: "#2ee59d"
                                         font.pixelSize: 13 * hostWin.s
                                         font.bold: true
@@ -2375,6 +2387,7 @@ WaylandCompositor {
                                     anchors.rightMargin: 8 * hostWin.s
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.name
+                                    textFormat: Text.PlainText
                                     color: "#e8f4ff"
                                     font.pixelSize: 14 * hostWin.s
                                     font.bold: true
@@ -2478,6 +2491,7 @@ WaylandCompositor {
                                     Text {
                                         width: parent.width
                                         text: modelData.title || compositor.displayHost(modelData.url)
+                                        textFormat: Text.PlainText
                                         color: "#e6f1ff"
                                         font.pixelSize: 13 * hostWin.s
                                         font.bold: true
@@ -2487,6 +2501,7 @@ WaylandCompositor {
                                     Text {
                                         width: parent.width
                                         text: compositor.displayHost(modelData.url)
+                                        textFormat: Text.PlainText
                                         color: "#7f9bc2"
                                         font.pixelSize: 10 * hostWin.s
                                         elide: Text.ElideRight
@@ -2625,6 +2640,7 @@ WaylandCompositor {
                         Text {
                             width: parent.width
                             text: compositor.pageActionTitle || compositor.displayHost(compositor.pageActionUrl)
+                            textFormat: Text.PlainText
                             color: "#e8f4ff"
                             font.pixelSize: 15 * hostWin.s
                             font.bold: true
@@ -2634,6 +2650,7 @@ WaylandCompositor {
                         Text {
                             width: parent.width
                             text: compositor.pageActionUrl
+                            textFormat: Text.PlainText
                             color: "#7f9bc2"
                             font.pixelSize: 11 * hostWin.s
                             elide: Text.ElideRight
@@ -3088,6 +3105,7 @@ WaylandCompositor {
                                         Text {
                                             width: parent.width
                                             text: modelData.title || compositor.displayHost(modelData.url)
+                                            textFormat: Text.PlainText
                                             color: "#e6f1ff"
                                             font.pixelSize: 13 * hostWin.s
                                             font.bold: true
@@ -3096,6 +3114,7 @@ WaylandCompositor {
                                         Text {
                                             width: parent.width
                                             text: compositor.displayHost(modelData.url)
+                                            textFormat: Text.PlainText
                                             color: "#7f9bc2"
                                             font.pixelSize: 11 * hostWin.s
                                             elide: Text.ElideRight
@@ -3366,6 +3385,7 @@ WaylandCompositor {
                                         Text {
                                             width: parent.width
                                             text: modelData.name || ""
+                                            textFormat: Text.PlainText
                                             color: "#e6f1ff"
                                             font.pixelSize: 12.5 * hostWin.s
                                             font.bold: true
@@ -3374,6 +3394,7 @@ WaylandCompositor {
                                         Text {
                                             width: parent.width
                                             text: (modelData.dir || "") + " • " + Math.max(1, Math.round((modelData.size || 0) / 1024)) + " KB"
+                                            textFormat: Text.PlainText
                                             color: "#7f9bc2"
                                             font.pixelSize: 10 * hostWin.s
                                             elide: Text.ElideRight
@@ -3420,6 +3441,7 @@ WaylandCompositor {
                     id: quickToastLbl
                     anchors.centerIn: parent
                     text: compositor.quickToastText
+                    textFormat: Text.PlainText
                     color: "#e8f6ff"
                     font.pixelSize: 13 * hostWin.s
                     font.bold: true
@@ -3477,6 +3499,7 @@ WaylandCompositor {
                                         id: qTxt
                                         anchors.centerIn: parent
                                         text: modelData.title || compositor.displayHost(modelData.url)
+                                        textFormat: Text.PlainText
                                         color: "#cfe4ff"
                                         font.pixelSize: 12 * hostWin.s
                                     }
@@ -3710,6 +3733,7 @@ WaylandCompositor {
                         anchors.verticalCenter: parent.verticalCenter
                         text: "🔐 Wklej kod " + compositor.pendingOtpCode
                               + (compositor.pendingOtpSender.length > 0 ? (" (" + compositor.pendingOtpSender + ")") : "")
+                        textFormat: Text.PlainText
                         color: "#00e5ff"
                         font.pixelSize: 14 * hostWin.s
                         font.bold: true
@@ -3774,6 +3798,7 @@ WaylandCompositor {
                         anchors.verticalCenter: parent.verticalCenter
                         text: "📅 Tech-Calendar: " + compositor.pendingCalTitle
                               + (compositor.pendingCalSub.length > 0 ? (" (" + compositor.pendingCalSub + ")") : "")
+                        textFormat: Text.PlainText
                         color: "#2ee59d"
                         font.pixelSize: 13 * hostWin.s
                         font.bold: true
@@ -3841,6 +3866,7 @@ WaylandCompositor {
                         width: parent.width - 42 * hostWin.s
                         anchors.verticalCenter: parent.verticalCenter
                         text: "⬆ Dostępna aktualizacja Tech-Web v" + compositor.updateLatestVersion
+                        textFormat: Text.PlainText
                         color: "#00e5ff"
                         font.pixelSize: 13 * hostWin.s
                         font.bold: true
@@ -3970,6 +3996,7 @@ WaylandCompositor {
                                 width: parent.width - 22 * hostWin.s
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: compositor.displayHost(compositor.currentUrl)
+                                textFormat: Text.PlainText
                                 color: "#e8f2ff"
                                 font.pixelSize: 14 * hostWin.s
                                 elide: Text.ElideRight
